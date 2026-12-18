@@ -22,6 +22,12 @@ public:
     Fvector2 GetCursorPosition() const;
 
     void SetUICursorPosition(const Fvector2& pos);
+    // the UI cursor only (UI coordinates 1024x768), the system mouse stays where it is: scripts and tests
+    void SetUIPositionOnly(const Fvector2& pos)
+    {
+        vPrevPos = vPos;
+        vPos = pos;
+    }
     void UpdateCursorPosition(const int _dx, const int _dy);
 
     bool IsVisible() const { return bVisible; }

@@ -158,6 +158,9 @@ void CUICarBodyWnd::Init()
         create_ui_snd(sounds[eInvUnloadWpn], uiXml.Read("snd_unload_wpn", 0, nullptr));
         uiXml.SetLocalRoot(stored_root);
     }
+
+    // the item popup at the cursor (optional item_hover_info.xml), over everything
+    CUIItemHoverInfo::Create(this, "item_hover_info.xml");
 }
 
 void CUICarBodyWnd::InitCarBody(CInventoryOwner* pOur, IInventoryBox* pInvBox)

@@ -17,6 +17,9 @@
 #include "UICellItem.h"
 #include "UICellItemFactory.h"
 #include <format>
+#include "UIFrameWindow.h"
+#include "UIDragDropListEx.h"
+#include "../UICursor.h"
 
 CUIItemInfo::CUIItemInfo()
 {
@@ -244,5 +247,135 @@ void CUIItemInfo::TryAddCustomInfo(CPhysicsShellHolder& obj)
 void CUIItemInfo::Draw()
 {
     if (m_pInvItem || m_b_force_drawing)
+        inherited::Draw();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+xr_vector<CUIItemHoverInfo*> CUIItemHoverInfo::s_all;
+
+CUIItemHoverInfo::~CUIItemHoverInfo() { std::erase(s_all, this); }
+
+CUIItemHoverInfo* CUIItemHoverInfo::Create(CUIWindow* parent, LPCSTR xml_name)
+{
+    string_path fn;
+    if (!FS.exist(fn, fsgame::game_configs, "ui\\", UI()->get_xml_name(xml_name).c_str()))
+        return nullptr;
+
+    CUIXml xml;
+    if (!xml.Init(CONFIG_PATH, UI_PATH, xml_name))
+        return nullptr;
+
+    auto* hover = xr_new<CUIItemHoverInfo>();
+    if (xml.NavigateToNode("background", 0))
+    {
+        hover->m_back = xr_new<CUIFrameWindow>();
+        hover->m_back->SetAutoDelete(true);
+        hover->AttachChild(hover->m_back); // first: under the rest
+        CUIXmlInit::InitFrameWindow(xml, "background", 0, hover->m_back);
+    }
+    hover->Init(xml_name);
+
+    hover->m_delay = static_cast<u32>(xml.ReadAttribInt("main_frame", 0, "delay", static_cast<int>(hover->m_delay)));
+    hover->m_max_height = xml.ReadAttribFlt("main_frame", 0, "max_height", 0.f);
+    hover->m_offset.x = xml.ReadAttribFlt("main_frame", 0, "offset_x", hover->m_offset.x);
+    hover->m_offset.y = xml.ReadAttribFlt("main_frame", 0, "offset_y", hover->m_offset.y);
+    hover->m_bottom_indent = xml.ReadAttribFlt("main_frame", 0, "bottom_indent", hover->m_bottom_indent);
+
+    hover->SetAutoDelete(true);
+    hover->Enable(false); // never takes the mouse
+    parent->AttachChild(hover);
+    s_all.push_back(hover);
+    return hover;
+}
+
+void CUIItemHoverInfo::CellFocus(CUICellItem* cell, CInventoryItem* item, bool focus)
+{
+    if (!cell->OwnerList())
+        return;
+    CUIWindow* top = cell->OwnerList()->GetTop();
+    for (auto* hover : s_all)
+    {
+        if (hover->GetTop() != top)
+            continue;
+        if (focus)
+        {
+            hover->m_cell = cell;
+            hover->m_item = item;
+            hover->m_focus_time = Device.dwTimeGlobal;
+            hover->m_shown = false;
+        }
+        else if (hover->m_cell == cell)
+            hover->Reset();
+    }
+}
+
+void CUIItemHoverInfo::CellGone(CUICellItem* cell)
+{
+    for (auto* hover : s_all)
+        if (hover->m_cell == cell)
+            hover->Reset();
+}
+
+void CUIItemHoverInfo::Reset()
+{
+    m_cell = nullptr;
+    m_item = nullptr;
+    m_shown = false;
+    InitItem(nullptr);
+}
+
+void CUIItemHoverInfo::Fit()
+{
+    if (!UIDesc)
+        return;
+    const float top = UIDesc->GetWndPos().y;
+    const float max_h = (m_max_height > 0.f ? m_max_height : UI_BASE_HEIGHT) - top - m_bottom_indent;
+    UIDesc->SetHeight(std::min(UIDesc->GetContentHeight(), max_h));
+    UIDesc->ScrollToBegin();
+    SetHeight(top + UIDesc->GetHeight() + m_bottom_indent);
+    if (m_back)
+        m_back->SetWndSize(Fvector2{GetWidth(), GetHeight()});
+}
+
+void CUIItemHoverInfo::Place()
+{
+    const Fvector2 cursor = GetUICursor()->GetCursorPosition();
+    Fvector2 pos{cursor.x + m_offset.x, cursor.y + m_offset.y};
+    if (pos.x + GetWidth() > UI_BASE_WIDTH)
+        pos.x = cursor.x - m_offset.x - GetWidth();
+    if (pos.y + GetHeight() > UI_BASE_HEIGHT)
+        pos.y = UI_BASE_HEIGHT - GetHeight();
+    pos.x = std::max(pos.x, 0.f);
+    pos.y = std::max(pos.y, 0.f);
+
+    Fvector2 parent_pos{};
+    if (GetParent())
+        GetParent()->GetAbsolutePos(parent_pos);
+    SetWndPos(Fvector2{pos.x - parent_pos.x, pos.y - parent_pos.y});
+}
+
+void CUIItemHoverInfo::Update()
+{
+    if (m_cell && CUIDragDropListEx::m_drag_item)
+        Reset(); // dragging: no popup until the next focus
+
+    if (m_cell && !m_shown && Device.dwTimeGlobal >= m_focus_time + m_delay)
+    {
+        InitItem(m_item);
+        if (on_init)
+            on_init(*this, m_cell, m_item);
+        Fit();
+        m_shown = true;
+    }
+
+    if (m_shown)
+        Place();
+
+    inherited::Update();
+}
+
+void CUIItemHoverInfo::Draw()
+{
+    if (m_shown)
         inherited::Draw();
 }

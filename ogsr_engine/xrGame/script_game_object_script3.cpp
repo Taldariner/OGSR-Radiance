@@ -33,6 +33,10 @@
 #include "../xr_3da/IGame_Persistent.h"
 #include "InventoryOwner.h"
 #include "ui/UICellItem.h"
+#include "ai_space.h"
+#include "alife_simulator.h"
+#include "alife_object_registry.h"
+#include "xrServer_Objects_ALife_Monsters.h"
 
 using namespace luabind;
 
@@ -426,6 +430,18 @@ class_<CScriptGameObject> script_register_game_object2(class_<CScriptGameObject>
         .def("radius", &CScriptGameObject::GetRadius)
         .def("play_hud_motion", (u32(CScriptGameObject::*)(LPCSTR))(&CScriptGameObject::play_hud_animation))
         .def("play_hud_motion", (u32(CScriptGameObject::*)(LPCSTR, bool, u32, float))(&CScriptGameObject::play_hud_animation))
+
+        // the game name (a string id, or two ids "<name> <last name>"): now, and in the save (the server object's character_name)
+        .def("set_character_name",
+             [](CScriptGameObject* self, const char* name) {
+                 auto pInvOwner = smart_cast<CInventoryOwner*>(&self->object());
+                 if (!pInvOwner)
+                     return;
+                 pInvOwner->SetName(name);
+                 if (ai().get_alife())
+                     if (auto se = smart_cast<CSE_ALifeTraderAbstract*>(ai().alife().objects().object(self->object().ID(), true)))
+                         se->m_character_name = name;
+             })
 
         .def("set_character_icon",
              [](CScriptGameObject* self, const char* iconName) {

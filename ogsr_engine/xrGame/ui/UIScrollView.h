@@ -61,6 +61,7 @@ public:
     CUIWindow* GetItem(u32 idx);
     void SetFixedScrollBar(bool b);
     float GetDesiredChildWidth();
+    float GetContentHeight(); // the height of all the items (with the indents), not limited by the view
     virtual void SetSelected(CUIWindow*);
     CUIWindow* GetSelected();
     void ForceUpdate();

@@ -1125,6 +1125,10 @@ void CLevel::script_register(lua_State* L)
             def("present", is_level_present),
 
             def("disable_input", disable_input), def("enable_input", enable_input), 
+            // the UI cursor (1024x768 UI coordinates); set moves only the game's cursor, not the system mouse (tests)
+            def("get_ui_cursor_pos", [] { return GetUICursor()->GetCursorPosition(); }),
+            def("set_ui_cursor_pos", [](float x, float y) { GetUICursor()->SetUIPositionOnly(Fvector2{x, y}); }),
+
 
             def("only_allow_movekeys", block_all_except_movement), def("only_movekeys_allowed", only_movement_allowed),
 

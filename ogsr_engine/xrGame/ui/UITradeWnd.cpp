@@ -195,6 +195,19 @@ void CUITradeWnd::Init()
 
         uiXml.SetLocalRoot(stored_root);
     }
+
+    // the item popup at the cursor (optional item_hover_info.xml), over everything; it shows the trade price
+    if (auto* hover = CUIItemHoverInfo::Create(this, "item_hover_info.xml"))
+    {
+        hover->on_init = [this](CUIItemHoverInfo& info, CUICellItem* cell, CInventoryItem* item) {
+            if (!info.UICost || !m_pOthersTrade || !item)
+                return;
+            CUIDragDropListEx* owner = cell->OwnerList();
+            const bool bBuying = (owner == &m_uidata->UIOurBagList) || (owner == &m_uidata->UIOurTradeList);
+            static const char* StMoneyDescr = CStringTable().translate("ui_st_money_descr").c_str();
+            info.UICost->SetText(std::format("{} {}", m_pOthersTrade->GetItemPrice(item, bBuying), StMoneyDescr).c_str());
+        };
+    }
 }
 
 void CUITradeWnd::InitTrade(CInventoryOwner* pOur, CInventoryOwner* pOthers)

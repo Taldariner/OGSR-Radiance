@@ -91,6 +91,7 @@ bool CUIInventoryCellItem::EqualTo(CUICellItem* itm)
 CUIInventoryCellItem::~CUIInventoryCellItem()
 {
     g_icon_cells.erase(this);
+    CUIItemHoverInfo::CellGone(this);
     if (auto item = object(); item && item->m_cell_item == this)
         item->m_cell_item = NULL;
 }
@@ -113,6 +114,7 @@ void CUIInventoryCellItem::OnFocusReceive()
     }
 
     inherited::OnFocusReceive();
+    CUIItemHoverInfo::CellFocus(this, object(), true);
 
     if (object()->object().m_spawned)
     {
@@ -139,6 +141,7 @@ void CUIInventoryCellItem::OnFocusLost()
     }
 
     inherited::OnFocusLost();
+    CUIItemHoverInfo::CellFocus(this, object(), false);
 
     if (object()->object().m_spawned)
     {

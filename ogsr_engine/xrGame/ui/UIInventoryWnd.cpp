@@ -240,6 +240,9 @@ void CUIInventoryWnd::Init()
 
         uiXml.SetLocalRoot(stored_root);
     }
+
+    // the item popup at the cursor (optional item_hover_info.xml), over everything
+    CUIItemHoverInfo::Create(this, "item_hover_info.xml");
 }
 
 EListType CUIInventoryWnd::GetType(CUIDragDropListEx* l)
