@@ -144,6 +144,7 @@ public:
     virtual void SetItem(CUICellItem* itm); // auto
     virtual void SetItem(CUICellItem* itm, Fvector2 abs_pos); // start at cursor pos
     virtual void SetItem(CUICellItem* itm, Ivector2 cell_pos); // start at cell
+    void SetItemFromNewRow(CUICellItem* itm); // auto, below every placed item (a new inventory category)
     bool CanSetItem(CUICellItem* itm);
 
     u32 ItemsCount();
@@ -215,7 +216,8 @@ public:
 
 protected:
     Ivector2 GetItemPos(CUICellItem* itm);
-    Ivector2 FindFreeCell(const Ivector2& size);
+    Ivector2 FindFreeCell(const Ivector2& size, int from_row = 0);
+    int UsedRows(); // rows down to the lowest occupied cell
     bool HasFreeSpace(const Ivector2& size);
     bool IsRoomFree(const Ivector2& pos, const Ivector2& size);
 

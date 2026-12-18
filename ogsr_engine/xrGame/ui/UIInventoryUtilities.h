@@ -4,6 +4,8 @@
 #include "../character_info_defs.h"
 
 class CUIStatic;
+class CUIDragDropListEx;
+class CUICellItem;
 
 //размеры сетки в текстуре инвентаря
 #define INV_GRID_WIDTH 50
@@ -28,6 +30,12 @@ namespace InventoryUtilities
 //сравнивает элементы по пространству занимаемому ими в рюкзаке
 //для сортировки
 bool GreaterRoomInRuck(PIItem item1, PIItem item2);
+
+// the item's index in [inventory_categories] (system.ltx), -1 when the section is absent
+int GetInventoryCategory(PIItem item);
+constexpr int NO_INVENTORY_CATEGORY = INT_MIN;
+// fills a list sorted by GreaterRoomInRuck: each new category starts a new row; start with last_category = NO_INVENTORY_CATEGORY
+void SetItemCategorized(CUIDragDropListEx* list, CUICellItem* cell, PIItem item, int& last_category);
 //для проверки свободного места
 bool FreeRoom_inBelt(TIItemContainer& item_list, PIItem item, int width, int height);
 

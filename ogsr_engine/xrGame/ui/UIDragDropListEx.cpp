@@ -386,6 +386,22 @@ void CUIDragDropListEx::SetItem(CUICellItem* itm) // auto
     SetItem(itm, dest_cell_pos);
 }
 
+void CUIDragDropListEx::SetItemFromNewRow(CUICellItem* itm)
+{
+    if (GetVerticalPlacement())
+    {
+        SetItem(itm);
+        return;
+    }
+
+    if (m_container->AddSimilar(itm))
+        return;
+
+    Ivector2 dest_cell_pos = m_container->FindFreeCell(itm->GetGridSize(), m_container->UsedRows());
+
+    SetItem(itm, dest_cell_pos);
+}
+
 void CUIDragDropListEx::SetItem(CUICellItem* itm, Fvector2 abs_pos) // start at cursor pos
 {
     if (m_container->AddSimilar(itm))
@@ -599,14 +615,14 @@ CUICellItem* CUICellContainer::RemoveItem(CUICellItem* itm, bool force_root)
     return itm;
 }
 
-Ivector2 CUICellContainer::FindFreeCell(const Ivector2& _size)
+Ivector2 CUICellContainer::FindFreeCell(const Ivector2& _size, int from_row)
 {
     Ivector2 tmp;
     Ivector2 size = _size;
     if (m_pParentDragDropList->GetVerticalPlacement())
         std::swap(size.x, size.y);
 
-    for (tmp.y = 0; tmp.y <= m_cellsCapacity.y - size.y; ++tmp.y)
+    for (tmp.y = from_row; tmp.y <= m_cellsCapacity.y - size.y; ++tmp.y)
         for (tmp.x = 0; tmp.x <= m_cellsCapacity.x - size.x; ++tmp.x)
             if (IsRoomFree(tmp, _size))
                 return tmp;
@@ -614,7 +630,7 @@ Ivector2 CUICellContainer::FindFreeCell(const Ivector2& _size)
     if (m_pParentDragDropList->IsAutoGrow())
     {
         Grow();
-        return FindFreeCell(size);
+        return FindFreeCell(_size, from_row);
     }
     else
     {
@@ -627,6 +643,15 @@ Ivector2 CUICellContainer::FindFreeCell(const Ivector2& _size)
         Msg("!![CUICellContainer::FindFreeCell] There are no free room to place item");
     }
     return tmp;
+}
+
+int CUICellContainer::UsedRows()
+{
+    for (int y = m_cellsCapacity.y - 1; y >= 0; --y)
+        for (int x = 0; x < m_cellsCapacity.x; ++x)
+            if (!m_cells[m_cellsCapacity.x * y + x].Empty())
+                return y + 1;
+    return 0;
 }
 
 bool CUICellContainer::HasFreeSpace(const Ivector2& _size)

@@ -154,25 +154,18 @@ void CUIInventoryWnd::InitInventory()
     }
 
     ruck_list = m_pInv->m_ruck;
+    // fake: the grenade in its slot is shown in the bag, sorted with the rest
+    if (PIItem grenade = m_pInv->m_slots[GRENADE_SLOT].m_pIItem)
+        ruck_list.push_back(grenade);
     std::sort(ruck_list.begin(), ruck_list.end(), InventoryUtilities::GreaterRoomInRuck);
 
-    int i = 1;
-    for (it = ruck_list.begin(), it_e = ruck_list.end(); it != it_e; ++it, ++i)
+    int last_category = InventoryUtilities::NO_INVENTORY_CATEGORY;
+    for (it = ruck_list.begin(), it_e = ruck_list.end(); it != it_e; ++it)
     {
         if (!(*it)->m_flags.test(CInventoryItem::FIHiddenForInventory))
         {
             CUICellItem* itm = create_cell_item(*it);
-            m_pUIBagList->SetItem(itm);
-        }
-    }
-    // fake
-    _itm = m_pInv->m_slots[GRENADE_SLOT].m_pIItem;
-    if (_itm)
-    {
-        if (!_itm->m_flags.test(CInventoryItem::FIHiddenForInventory))
-        {
-            CUICellItem* itm = create_cell_item(_itm);
-            m_pUIBagList->SetItem(itm);
+            InventoryUtilities::SetItemCategorized(m_pUIBagList, itm, *it, last_category);
         }
     }
 

@@ -269,6 +269,7 @@ void CUICarBodyWnd::UpdateLists()
     std::sort(ruck_list.begin(), ruck_list.end(), InventoryUtilities::GreaterRoomInRuck);
 
     //Наш рюкзак
+    int last_category = InventoryUtilities::NO_INVENTORY_CATEGORY;
     for (const auto& inv_item : ruck_list)
     {
         CUICellItem* itm = create_cell_item(inv_item);
@@ -278,7 +279,7 @@ void CUICarBodyWnd::UpdateLists()
             if (!itm->Is3DIcon() || cell_settings_db::get().Colorize3DIcons)
                 itm->SetColor(cell_settings_db::get().ClrEquipped);
         }
-        m_pUIOurBagList->SetItem(itm);
+        InventoryUtilities::SetItemCategorized(m_pUIOurBagList, itm, inv_item, last_category);
     }
 
     ruck_list.clear();
@@ -290,10 +291,11 @@ void CUICarBodyWnd::UpdateLists()
     std::sort(ruck_list.begin(), ruck_list.end(), InventoryUtilities::GreaterRoomInRuck);
 
     //Чужой рюкзак
+    last_category = InventoryUtilities::NO_INVENTORY_CATEGORY;
     for (const auto& inv_item : ruck_list)
     {
         CUICellItem* itm = create_cell_item(inv_item);
-        m_pUIOthersBagList->SetItem(itm);
+        InventoryUtilities::SetItemCategorized(m_pUIOthersBagList, itm, inv_item, last_category);
     }
 
     InventoryUtilities::UpdateWeight(*m_pUIOurBagWnd);

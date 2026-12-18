@@ -15,6 +15,7 @@
 #include "../InfoPortion.h"
 #include "../game_base_space.h"
 #include "../actor.h"
+#include "UIDragDropListEx.h"
 
 #define EQUIPMENT_ICONS "ui\\ui_icon_equipment"
 
@@ -51,8 +52,89 @@ ui_shader& InventoryUtilities::GetCellGridShader()
     return sh;
 }
 
+// Inventory categories: the optional system section [inventory_categories] lists the categories in display order,
+// one line each: `<category> = <engine class>, <engine class>, ...` (the item's `class` key). An item may name its category
+// itself with the key `inv_category = <category>`. Items of no category go after all of them. No section = the old order.
+namespace
+{
+struct InventoryCategories
+{
+    bool loaded{};
+    xr_vector<shared_str> names;
+    string_unordered_map<shared_str, int> by_class;
+    string_unordered_map<shared_str, int> by_section; // cache
+
+    void load()
+    {
+        loaded = true;
+        constexpr LPCSTR sect = "inventory_categories";
+        if (!pSettings->section_exist(sect))
+            return;
+
+        for (const auto& [name, classes] : pSettings->r_section(sect).Ordered_Data)
+        {
+            const int idx = static_cast<int>(names.size());
+            names.push_back(name);
+            if (!classes.size())
+                continue; // a category for `inv_category` only
+            string128 cls;
+            for (int i = 0, n = _GetItemCount(classes.c_str()); i < n; ++i)
+                by_class.emplace(shared_str(_GetItem(classes.c_str(), i, cls)), idx);
+        }
+    }
+
+    int of_name(const shared_str& name) const
+    {
+        for (size_t i = 0; i < names.size(); ++i)
+            if (names[i] == name)
+                return static_cast<int>(i);
+        return static_cast<int>(names.size());
+    }
+
+    int get(const shared_str& section)
+    {
+        if (!loaded)
+            load();
+        if (names.empty())
+            return -1;
+
+        if (auto it = by_section.find(section); it != by_section.end())
+            return it->second;
+
+        int idx = static_cast<int>(names.size());
+        if (pSettings->line_exist(section, "inv_category"))
+            idx = of_name(pSettings->r_string(section, "inv_category"));
+        else if (pSettings->line_exist(section, "class"))
+        {
+            if (auto it = by_class.find(shared_str(pSettings->r_string(section, "class"))); it != by_class.end())
+                idx = it->second;
+        }
+
+        by_section.emplace(section, idx);
+        return idx;
+    }
+};
+
+InventoryCategories g_InventoryCategories;
+} // namespace
+
+int InventoryUtilities::GetInventoryCategory(PIItem item) { return g_InventoryCategories.get(item->object().cNameSect()); }
+
+void InventoryUtilities::SetItemCategorized(CUIDragDropListEx* list, CUICellItem* cell, PIItem item, int& last_category)
+{
+    const int category = GetInventoryCategory(item);
+    if (category >= 0 && last_category != NO_INVENTORY_CATEGORY && category != last_category)
+        list->SetItemFromNewRow(cell);
+    else
+        list->SetItem(cell);
+    last_category = category;
+}
+
 bool InventoryUtilities::GreaterRoomInRuck(PIItem item1, PIItem item2)
 {
+    if (const int c1 = GetInventoryCategory(item1), c2 = GetInventoryCategory(item2); c1 != c2)
+        return c1 < c2;
+
     Ivector2 r1, r2;
     r1.x = item1->GetGridWidth();
     r1.y = item1->GetGridHeight();

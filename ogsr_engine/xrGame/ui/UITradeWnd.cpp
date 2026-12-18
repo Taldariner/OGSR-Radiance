@@ -644,6 +644,7 @@ void CUITradeWnd::FillList(TIItemContainer& cont, CUIDragDropListEx& dragDropLis
     TIItemContainer::iterator it = cont.begin();
     TIItemContainer::iterator it_e = cont.end();
 
+    int last_category = InventoryUtilities::NO_INVENTORY_CATEGORY;
     for (; it != it_e; ++it)
     {
         CInventoryItem* item = *it;
@@ -652,7 +653,7 @@ void CUITradeWnd::FillList(TIItemContainer& cont, CUIDragDropListEx& dragDropLis
             itm->m_select_equipped = true;
         bool canTrade = CanMoveToOther(item, our);
         ColorizeItem(itm, canTrade, itm->m_select_equipped);
-        dragDropList.SetItem(itm);
+        InventoryUtilities::SetItemCategorized(&dragDropList, itm, item, last_category);
     }
 }
 
