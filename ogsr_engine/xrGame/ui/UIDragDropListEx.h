@@ -62,6 +62,7 @@ private:
     Ivector2 m_orig_cell_capacity;
     Ivector2 m_virtual_cells_alignment;
     bool m_bConditionProgBarVisible;
+    int m_first_free_row{}; // auto placement starts here: the first row of the last inventory category (SetItemFromNewRow)
 
 public:
     CUICellContainer* m_container;
@@ -144,7 +145,7 @@ public:
     virtual void SetItem(CUICellItem* itm); // auto
     virtual void SetItem(CUICellItem* itm, Fvector2 abs_pos); // start at cursor pos
     virtual void SetItem(CUICellItem* itm, Ivector2 cell_pos); // start at cell
-    void SetItemFromNewRow(CUICellItem* itm); // auto, below every placed item (a new inventory category)
+    void SetItemFromNewRow(CUICellItem* itm); // auto, below every placed item (a new inventory category); later auto items stay below too
     bool CanSetItem(CUICellItem* itm);
 
     u32 ItemsCount();

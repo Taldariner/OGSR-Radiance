@@ -231,6 +231,7 @@ void CUIDragDropListEx::ClearAll(bool bDestroy)
 {
     DestroyDragItem();
     m_container->ClearAll(bDestroy);
+    m_first_free_row = 0;
     m_selected_item = NULL;
     m_container->SetWndPos(0, 0);
     ResetCellsCapacity();
@@ -381,7 +382,7 @@ void CUIDragDropListEx::SetItem(CUICellItem* itm) // auto
         return;
     }
 
-    Ivector2 dest_cell_pos = m_container->FindFreeCell(itm->GetGridSize());
+    Ivector2 dest_cell_pos = m_container->FindFreeCell(itm->GetGridSize(), m_first_free_row);
 
     SetItem(itm, dest_cell_pos);
 }
@@ -397,7 +398,8 @@ void CUIDragDropListEx::SetItemFromNewRow(CUICellItem* itm)
     if (m_container->AddSimilar(itm))
         return;
 
-    Ivector2 dest_cell_pos = m_container->FindFreeCell(itm->GetGridSize(), m_container->UsedRows());
+    m_first_free_row = m_container->UsedRows();
+    Ivector2 dest_cell_pos = m_container->FindFreeCell(itm->GetGridSize(), m_first_free_row);
 
     SetItem(itm, dest_cell_pos);
 }
