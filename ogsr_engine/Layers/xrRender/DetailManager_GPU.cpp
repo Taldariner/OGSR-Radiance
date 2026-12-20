@@ -469,14 +469,74 @@ void DetailGPU::BuildCover(CBackend& cmd_list)
     m_cover_ready = true;
 }
 
-float DetailGPU::Threshold(const float dist) const
+float DetailGPU::Threshold(const float dist, const bool scaled) const
 {
     const float density = ps_current_detail_density;
     const float near_fraction = std::min(1.f, 1.f / (256.f * density * density)); // a blade per density^2 m2, 256 cells per m2
     const float D0 = ps_r__grass_gpu_near;
     const float R = float(ps_r__detail_radius);
     const float t = near_fraction * std::pow(std::min(1.f, D0 / std::max(dist, 0.0001f)), ps_r__grass_gpu_falloff);
-    return t * std::clamp((R - dist) / (radius_fade * R), 0.f, 1.f);
+    return t * std::clamp((R - dist) / (radius_fade * R), 0.f, 1.f) * (scaled ? m_scale : 1.f);
+}
+
+// The pages of all the clusters with grass in the radius (as they are generated: gen_ahead closer) against the pool: the scale of the
+// density that leaves a tenth of it free. One uniform scale: the whole field a bit thinner, never far clusters with no grass.
+void DetailGPU::FitPool(const float R)
+{
+    ZoneScoped;
+
+    m_fit_t.clear();
+    const DetailHeader& H = m_dm.dtH;
+    constexpr u32 block_slots = cluster_side * block_side;
+    const auto block_of = [&](const float w, const int offs, const u32 count) {
+        return std::clamp(iFloor((w / DETAIL_SLOT_SIZE + float(offs)) / float(block_slots)), 0, int(count) - 1);
+    };
+    const int x0 = block_of(m_eye.x - R, H.offs_x, m_bx), x1 = block_of(m_eye.x + R, H.offs_x, m_bx);
+    const int z0 = block_of(m_eye.z - R, H.offs_z, m_bz), z1 = block_of(m_eye.z + R, H.offs_z, m_bz);
+    for (int bz = z0; bz <= z1; ++bz)
+    {
+        for (int bx = x0; bx <= x1; ++bx)
+        {
+            const Block& B = m_blocks[u32(bz) * m_bx + u32(bx)];
+            if (!B.grass || distance_to_box(m_eye, B.vis.box) >= R)
+                continue;
+            const u32 cx_end = std::min(u32(bx + 1) * block_side, m_cx), cz_end = std::min(u32(bz + 1) * block_side, m_cz);
+            for (u32 cz = u32(bz) * block_side; cz < cz_end; ++cz)
+            {
+                for (u32 cx = u32(bx) * block_side; cx < cx_end; ++cx)
+                {
+                    const Cluster& C = m_clusters[cz * m_cx + cx];
+                    if (!C.types)
+                        continue;
+                    const float d = distance_to_box(m_eye, C.vis.box);
+                    if (d < R)
+                        m_fit_t.push_back(Threshold(std::max(d - gen_ahead, 0.f), false));
+                }
+            }
+        }
+    }
+
+    const float pages_per_t = float(cluster_ranks / page_blades);
+    const auto pages_at = [&](const float k) {
+        u64 n{};
+        for (const float t : m_fit_t)
+            n += std::min(cluster_pages, u32(std::ceil(k * t * pages_per_t)));
+        return n;
+    };
+
+    const u64 budget = u64(m_pool_limit) * 9 / 10;
+    if (pages_at(1.f) <= budget)
+    {
+        m_scale_target = 1.f;
+        return;
+    }
+    float lo = 0.f, hi = 1.f;
+    for (int i = 0; i < 14; ++i)
+    {
+        const float k = 0.5f * (lo + hi);
+        (pages_at(k) <= budget ? lo : hi) = k;
+    }
+    m_scale_target = std::max(lo, 0.05f);
 }
 
 u32 DetailGPU::PagesNeeded(const float dist) const
@@ -527,15 +587,17 @@ void DetailGPU::FreeAll()
     m_residents.clear();
 }
 
-// Free the far clusters, trim the ones over their need by a half (against back and forth)
+// Free the far clusters, trim the ones over their need by a half (against back and forth; exactly when the pool is short)
 void DetailGPU::TrimResidents(const float R)
 {
+    // The pool at its limit and nearly full: no slack, the pages go to the clusters short of them
+    const bool pressed = m_pool_pages >= m_pool_limit && m_free_pages.size() < cluster_pages * 4;
     for (u32 i = 0; i < m_residents.size();)
     {
         Resident& r = m_residents[i];
         const float d = distance_to_box(m_eye, m_clusters[r.cluster].vis.box);
         const u32 need = d > R * 1.1f ? 0 : PagesAhead(d);
-        if (r.pages_n > need + need / 2 + 1 || need == 0)
+        if (r.pages_n > (pressed ? need : need + need / 2 + 1) || need == 0)
             FreePages(r, need);
         if (!r.pages_n)
         {
@@ -664,7 +726,7 @@ bool DetailGPU::AddJob(const Ground& g, Resident& r, const u32 pages_to)
         if (m_pool_pages >= m_pool_limit && !m_pool_full_logged)
         {
             m_pool_full_logged = true;
-            Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
+            Msg("! [%s] the grass pool is full ([%u] blades): the density is scaled down to fit", __FUNCTION__, m_pool_pages * page_blades);
         }
         return false;
     }
@@ -722,6 +784,14 @@ void DetailGPU::Calc()
 
     const float R = float(ps_r__detail_radius);
     m_shadow_radius = std::min(ShadowRadius(), R);
+
+    if ((Device.dwFrame & 15) == 0 || m_fit_t.empty())
+        FitPool(R);
+    // Eased: the threshold moves slowly, the blades shrink and grow instead of popping
+    m_scale += (m_scale_target - m_scale) * 0.1f;
+    if (std::abs(m_scale_target - m_scale) < 0.002f)
+        m_scale = m_scale_target;
+    TracyPlot("grass density scale", m_scale);
 
     if ((Device.dwFrame & 7) == 0 || m_free_pages.size() < cluster_pages)
     {
@@ -1023,7 +1093,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     cmd_list.set_Constants(&m_cs_cull->constants);
     cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
     cmd_list.set_ConstantDirect(c_planes, m_planes, sizeof m_planes);
-    cmd_list.set_c("gg_thin", std::min(1.f, 1.f / (256.f * density * density)), _sqr(ps_r__grass_gpu_near), R, 1.f / (radius_fade * R));
+    cmd_list.set_c("gg_thin", std::min(1.f, 1.f / (256.f * density * density)) * m_scale, _sqr(ps_r__grass_gpu_near), R, 1.f / (radius_fade * R));
     cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, ps_r__grass_gpu_falloff * 0.5f, 0.f);
     cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
@@ -1066,7 +1136,8 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
         cmd_list.set_c("gg_draw_misc", object.m_Flags.is(DO_NO_WAVING) ? 1.f : 0.f, 1.f / ps_r__grass_gpu_near, ps_r__grass_gpu_widen,
                        ps_r__grass_gpu_falloff * 0.5f);
-        cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
+        // Fewer blades by the density scale: wider by its square root, the same ground covered
+        cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
         cmd_list.set_c("gg_light", light_sphere);
 
         cmd_list.set_Geometry(object.GeomGPU);

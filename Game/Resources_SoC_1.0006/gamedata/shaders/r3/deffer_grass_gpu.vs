@@ -7,11 +7,16 @@
 #include "grass_vs_common.h"
 #include "grass_gpu.h"
 
+// The grass cover of the terrain (grass_cover.h): far blades take its colour, the blades and the ground between them read as one field
+Texture2D s_grass_cover;
+uniform float4 grass_cover_uv;
+uniform float4 grass_cover_params;
+
 cbuffer grass_gpu_draw
 {
     float4 gg_draw; // list base, list capacity, scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_draw_misc; // no waving, 1 / r__grass_gpu_near, widening limit (r__grass_gpu_widen), falloff / 2
-    float4 gg_draw_eye; // the camera of the cull, -
+    float4 gg_draw_eye; // the camera of the cull, widening of the density scale (fewer blades when the pool is short: 1 / sqrt(scale))
     float4 gg_light; // shadow of a light: its position, squared range (w <= 0: no light)
 }
 
@@ -26,7 +31,19 @@ struct v_grass_gpu
     uint iid : SV_InstanceID;
 };
 
-v2p_grass main(v_grass_gpu v)
+// v2p_grass with the colour of the cover (deffer_grass_gpu.ps)
+struct v2p_grass_gpu
+{
+    float2 tcdh : TEXCOORD0;
+    float4 position : TEXCOORD1;
+    float4 N : TEXCOORD2;
+    float4 cover : TEXCOORD3; // colour of the cover, how much of it
+    float4 hpos_curr : TEXCOORD8;
+    float4 hpos_old : TEXCOORD9;
+    float4 hpos : SV_Position;
+};
+
+v2p_grass_gpu main(v_grass_gpu v)
 {
     const uint entry = gg_list[(uint)gg_draw.x + v.iid];
     const gg_blade b = gg_pool[entry & GG_INDEX_MASK];
@@ -48,7 +65,8 @@ v2p_grass main(v_grass_gpu v)
     sincos(gg_blade_yaw(b), s, c);
     // Beyond r__grass_gpu_near a blade stands for (d / near)^falloff cells: wider by its square root (up to the limit), the cover does
     // not fade with the thinning
-    const float widen = clamp(pow(max(distance(b.pos, gg_draw_eye.xyz) * gg_draw_misc.y, 1.0), gg_draw_misc.w), 1.0, gg_draw_misc.z);
+    const float d = distance(b.pos, gg_draw_eye.xyz);
+    const float widen = clamp(pow(max(d * gg_draw_misc.y, 1.0), gg_draw_misc.w), 1.0, gg_draw_misc.z) * max(gg_draw_eye.w, 1.0);
     const float3 I = (c * T0 - s * B0) * (scale * widen);
     const float3 K = (s * T0 + c * B0) * (scale * widen);
     const float3 Js = J * scale;
@@ -58,5 +76,22 @@ v2p_grass main(v_grass_gpu v)
         float4(I.y, Js.y, K.y, b.pos.y),
         float4(I.z, Js.z, K.z, b.pos.z));
 
-    return grass_vs(m_xform, v.pos, v.misc, gg_blade_hemi(b), 1.0, gg_draw_misc.x == 0, n);
+    const v2p_grass g = grass_vs(m_xform, v.pos, v.misc, gg_blade_hemi(b), 1.0, gg_draw_misc.x == 0, n);
+
+    v2p_grass_gpu O;
+    O.tcdh = g.tcdh;
+    O.position = g.position;
+    O.N = g.N;
+    O.hpos_curr = g.hpos_curr;
+    O.hpos_old = g.hpos_old;
+    O.hpos = g.hpos;
+
+    // As the terrain: from r__grass_gpu_near the colour of the cover ramps in (r__grass_gpu_tint)
+    O.cover = 0;
+    if (grass_cover_params.x > 0)
+    {
+        O.cover.rgb = s_grass_cover.SampleLevel(smp_linear, b.pos.xz * grass_cover_uv.xy + grass_cover_uv.zw, 0).rgb;
+        O.cover.a = grass_cover_params.x * saturate((d - grass_cover_params.y) * grass_cover_params.z);
+    }
+    return O;
 }

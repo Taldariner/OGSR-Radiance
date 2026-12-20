@@ -144,6 +144,11 @@ private:
     Fvector m_eye{};
     float m_shadow_radius{}; // 0: no grass in the sun shadows
 
+    // Density scale: below 1 when the whole radius would need more pages than the pool has (FitPool); the blades are wider instead
+    float m_scale{1.f};
+    float m_scale_target{1.f};
+    xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled
+
     // The generation settings of the blades in the pool: all the grass is generated again when they change
     float m_gen_fill{};
     float m_gen_slope{};
@@ -206,7 +211,8 @@ private:
     bool EnsureList(u32 size);
     bool EnsurePages(u32 pairs);
 
-    float Threshold(float dist) const; // fraction of the ranks drawn at a distance
+    float Threshold(float dist, bool scaled = true) const; // fraction of the ranks drawn at a distance
+    void FitPool(float R); // m_scale_target: the density scale that fits the radius into the pool
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
     float ShadowRadius() const;
