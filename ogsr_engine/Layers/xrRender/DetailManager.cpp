@@ -4,7 +4,6 @@
 
 #include "stdafx.h"
 #include "DetailManager.h"
-#include "DetailManager_Timing.h"
 
 //--------------------------------------------------- Decompression
 constexpr int magic4x4[4][4] = {{0, 14, 3, 13}, {11, 5, 8, 6}, {12, 2, 15, 1}, {7, 9, 4, 10}};
@@ -89,8 +88,6 @@ CDetailManager::~CDetailManager()
         xr_mfree(cache_level1[i]);
     }
     xr_mfree(cache_level1);
-
-    detail_timing::destroy();
 }
 
 void CDetailManager::Load()
@@ -472,7 +469,8 @@ void CDetailManager::Render(CBackend& cmd_list, const bool shadows, light* L)
     cmd_list.set_xform_world_old(Fidentity);
 
     {
-        const detail_timing::scope timing{cmd_list.context_id, shadows ? (L ? detail_timing::pass_lights : detail_timing::pass_sun) : detail_timing::pass_main};
+        // Tracy builds (r_tracy_gpu_zones 1): GPU time of the grass per pass
+        GPU_ZONE_STR(cmd_list, gpu_zone_grass, shadows ? (L ? "GRASS_LIGHT" : "GRASS_SUN") : "GRASS_MAIN");
         hw_Render(cmd_list, shadows, L);
     }
 

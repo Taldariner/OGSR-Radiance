@@ -2,7 +2,6 @@
 #include "dxStatsRender.h"
 #include "../../xr_3da/GameFont.h"
 #include "dxRenderDeviceRender.h"
-#include "DetailManager_Timing.h"
 
 void dxStatsRender::Copy(IStatsRender& _in) { *this = *smart_cast<dxStatsRender*>(&_in); }
 
@@ -32,12 +31,6 @@ void dxStatsRender::OutData(CGameFont& F)
     F.OutNext("Lods:         %3.1f verts/[%d] calls", main_stat.r.s_flora_lods.verts / 1024.f, main_stat.r.s_flora_lods.draw_calls);
     F.OutNext("Trees:        [%u] instances, [%3.1f] verts, [%u] draw calls", main_stat.r.s_flora.instances_count, main_stat.r.s_flora.total_verts  / 1024.f, main_stat.r.s_flora.draw_calls_count);
     F.OutNext("Details:      [%u] instances, [%3.1f] verts, [%u] draw calls", main_stat.r.s_details.instances_count, main_stat.r.s_details.total_verts / 1024.f,main_stat.r.s_details.draw_calls_count);
-    if (detail_timing::enabled)
-    {
-        const float* us = detail_timing::result_us();
-        F.OutNext("Grass GPU us: main %.0f, sun %.0f, lights %.0f, compute %.0f", us[detail_timing::pass_main], us[detail_timing::pass_sun],
-                  us[detail_timing::pass_lights], us[detail_timing::pass_compute]);
-    }
 
     F.OutSkip();
 
