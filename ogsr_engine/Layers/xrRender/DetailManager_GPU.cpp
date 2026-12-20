@@ -18,7 +18,8 @@ constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; grows by a half w
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
-constexpr float gen_budget = 0.001f, gen_budget_precache = 0.008f; // s per frame for the generation jobs
+constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
+constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
 constexpr u32 hom_min_pages = 4; // HOM per cluster from this many pages; a far cluster (fewer) is culled by its block, the GPU culls its blades
 
 ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name)
@@ -129,6 +130,9 @@ DetailGPU::DetailGPU(CDetailManager& dm)
 
 DetailGPU::~DetailGPU()
 {
+    if (m_ground_task.valid())
+        m_ground_task.wait();
+
     _RELEASE(m_pool_srv);
     _RELEASE(m_pool_uav);
     _RELEASE(m_pool);
@@ -338,6 +342,8 @@ u32 DetailGPU::PagesNeeded(const float dist) const
 }
 
 // The radius of the blades in the sun shadows: half the size of the last cascade with grass (render_sun::render_cascade)
+u32 DetailGPU::PagesAhead(const float dist) const { return PagesNeeded(std::max(dist - gen_ahead, 0.f)); }
+
 float DetailGPU::ShadowRadius() const
 {
     if (!ps_r2_ls_flags.test(R2FLAG_SUN_DETAILS))
@@ -372,7 +378,7 @@ void DetailGPU::TrimResidents(const float R)
     {
         Resident& r = m_residents[i];
         const float d = distance_to_box(m_eye, m_clusters[r.cluster].vis.box);
-        const u32 need = d > R * 1.1f ? 0 : PagesNeeded(d);
+        const u32 need = d > R * 1.1f ? 0 : PagesAhead(d);
         if (r.pages_n > need + need / 2 + 1 || need == 0)
             FreePages(r, need);
         if (!r.pages_n)
@@ -384,30 +390,38 @@ void DetailGPU::TrimResidents(const float R)
     }
 }
 
-bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
+// Background task: the slots and the ground triangles of the requested clusters (nearest first), in a time budget
+void DetailGPU::PrepareGround()
 {
-    if (m_free_pages.empty())
-    {
-        if (m_pool_pages >= m_pool_limit && !m_pool_full_logged)
-        {
-            m_pool_full_logged = true;
-            Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
-        }
-        return false;
-    }
+    ZoneScoped;
 
+    CTimerBase timer;
+    timer.Start();
+
+    for (const u32 cluster_id : m_ground_request)
+    {
+        if (!m_ground_done.empty() && timer.GetElapsed_sec() > ground_budget)
+            break;
+        if (!BuildGround(cluster_id))
+            break;
+    }
+}
+
+bool DetailGPU::BuildGround(const u32 cluster_id)
+{
     const DetailHeader& H = m_dm.dtH;
     const u32 cx = cluster_id % m_cx, cz = cluster_id / m_cx;
     const float ox = float(int(cx * cluster_side) - H.offs_x) * DETAIL_SLOT_SIZE, oz = float(int(cz * cluster_side) - H.offs_z) * DETAIL_SLOT_SIZE;
     constexpr u32 slots_n = cluster_side * cluster_side;
 
-    SlotIn slots[slots_n]{};
+    Ground g{};
+    g.cluster = cluster_id;
     Fbox boxes[slots_n];
     for (u32 z = 0; z < cluster_side; ++z)
     {
         for (u32 x = 0; x < cluster_side; ++x)
         {
-            SlotIn& in = slots[z * cluster_side + x];
+            SlotIn& in = g.slots[z * cluster_side + x];
             const u32 db_x = cx * cluster_side + x, db_z = cz * cluster_side + z;
             if (db_x < H.size_x && db_z < H.size_z)
                 in.raw = m_dm.dtSlots[db_z * H.size_x + db_x];
@@ -462,7 +476,7 @@ bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
             for (int x = x0; x <= x1; ++x)
             {
                 const u32 s = u32(z) * cluster_side + u32(x);
-                if (slot_empty(slots[s].raw) || !tb.intersect(boxes[s]) || m_slot_tris[s].size() == max_slot_tris)
+                if (slot_empty(g.slots[s].raw) || !tb.intersect(boxes[s]) || m_slot_tris[s].size() == max_slot_tris)
                     continue;
                 m_slot_tris[s].push_back(tri);
                 ++total;
@@ -470,22 +484,50 @@ bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
         }
     }
 
-    if (m_gen_tris.size() + total > max_gen_tris)
-        return false; // the next frame
+    // All the ground of a task fits the generation of one frame
+    if (m_ground_tris.size() + total > max_gen_tris)
+        return false;
+
+    g.tri_first = m_ground_tris.size();
+    for (u32 s = 0; s < slots_n; ++s)
+    {
+        g.slots[s].tri_first = m_ground_tris.size() - g.tri_first; // relative to the cluster's first triangle
+        g.slots[s].tri_count = m_slot_tris[s].size();
+        m_ground_tris.insert(m_ground_tris.end(), m_slot_tris[s].begin(), m_slot_tris[s].end());
+    }
+    g.tri_count = total;
+    m_ground_done.push_back(g);
+    return true;
+}
+
+// A generation job of the ranks [r.pages_n, pages_to) of a cluster with its ground ready
+bool DetailGPU::AddJob(const Ground& g, Resident& r, const u32 pages_to)
+{
+    if (m_free_pages.empty())
+    {
+        if (m_pool_pages >= m_pool_limit && !m_pool_full_logged)
+        {
+            m_pool_full_logged = true;
+            Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
+        }
+        return false;
+    }
+    if (m_jobs.size() == max_gen_jobs || m_gen_tris.size() + g.tri_count > max_gen_tris)
+        return false;
 
     Job& job = m_jobs.emplace_back();
-    job.cluster = cluster_id;
+    job.cluster = g.cluster;
     job.rank_first = r.pages_n * page_blades;
     job.pages_n = 0;
     job.slot_first = m_gen_slots.size();
 
-    for (u32 s = 0; s < slots_n; ++s)
+    const u32 tri_base = m_gen_tris.size();
+    for (const SlotIn& slot : g.slots)
     {
-        SlotIn& in = m_gen_slots.emplace_back(slots[s]);
-        in.tri_first = m_gen_tris.size();
-        in.tri_count = m_slot_tris[s].size();
-        m_gen_tris.insert(m_gen_tris.end(), m_slot_tris[s].begin(), m_slot_tris[s].end());
+        SlotIn& in = m_gen_slots.emplace_back(slot);
+        in.tri_first += tri_base;
     }
+    m_gen_tris.insert(m_gen_tris.end(), m_ground_tris.begin() + g.tri_first, m_ground_tris.begin() + g.tri_first + g.tri_count);
 
     while (r.pages_n < pages_to && !m_free_pages.empty())
     {
@@ -600,27 +642,28 @@ void DetailGPU::Calc()
         std::sort(m_visible.begin(), m_visible.end());
     }
 
-    // Generation of the missing ranks, nearest first, in a time budget; a bigger one while the level is precached, so it starts with its grass
-    if (can_generate && !m_wanted.empty())
+    // Generation of the missing ranks, nearest first: the ground of the clusters is prepared by a background task (the CDB queries, any
+    // number per frame), its result becomes the jobs of the next Calc; each cluster gets the ranks it needs gen_ahead closer
+    const bool ground_idle = !m_ground_task.valid() || m_ground_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    if (can_generate && ground_idle)
     {
         ZoneScopedN("DetailGPU::Calc generate");
-        const u32 count = std::min(max_gen_jobs, u32(m_wanted.size()));
-        std::partial_sort(m_wanted.begin(), m_wanted.begin() + count, m_wanted.end());
+        if (m_ground_task.valid())
+            m_ground_task.get();
 
-        const float budget = Device.dwPrecacheFrame ? gen_budget_precache : gen_budget;
-        CTimerBase timer;
-        timer.Start();
-
-        for (u32 i = 0; i < count && (i == 0 || timer.GetElapsed_sec() < budget); ++i)
+        for (const Ground& g : m_ground_done)
         {
-            const auto [d, id] = m_wanted[i];
-            const u32 need = PagesNeeded(d);
-            Cluster& C = m_clusters[id];
+            Cluster& C = m_clusters[g.cluster];
+            const float d = distance_to_box(m_eye, C.vis.box);
+            const u32 need = d < R ? PagesAhead(d) : 0;
+            if (need <= (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                continue;
+
             if (C.resident == u32(-1))
             {
                 C.resident = m_residents.size();
                 Resident& added = m_residents.emplace_back();
-                added.cluster = id;
+                added.cluster = g.cluster;
                 added.pages_n = 0;
             }
             Resident& r = m_residents[C.resident];
@@ -635,9 +678,25 @@ void DetailGPU::Calc()
                 }
             }
 
-            if (!AddJob(id, r, need))
-                break;
+            if (!AddJob(g, r, need))
+                break; // the rest is asked again
         }
+        m_ground_done.clear();
+        m_ground_tris.clear();
+
+        // The next request: the nearest clusters still short of ranks
+        m_ground_request.clear();
+        const u32 count = std::min(max_gen_jobs, u32(m_wanted.size()));
+        std::partial_sort(m_wanted.begin(), m_wanted.begin() + count, m_wanted.end());
+        for (u32 i = 0; i < count; ++i)
+        {
+            const auto [d, id] = m_wanted[i];
+            const Cluster& C = m_clusters[id];
+            if (PagesNeeded(d) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                m_ground_request.push_back(id);
+        }
+        if (!m_ground_request.empty())
+            m_ground_task = TTAPI->submit([this] { PrepareGround(); });
     }
     m_jobs_done = m_jobs.empty();
 

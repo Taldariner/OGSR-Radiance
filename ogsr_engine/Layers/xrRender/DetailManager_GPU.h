@@ -98,6 +98,13 @@ private:
         u32 slot_first; // in m_gen_slots
     };
 
+    struct Ground // a cluster ready to generate: its slots, its triangles in m_ground_tris
+    {
+        u32 cluster;
+        u32 tri_first, tri_count;
+        SlotIn slots[cluster_side * cluster_side]; // tri_first relative to the cluster's
+    };
+
     struct Visible
     {
         float d;
@@ -137,10 +144,16 @@ private:
     Fvector m_eye{};
     float m_shadow_radius{}; // 0: no grass in the sun shadows
 
-    xrXRC m_xrc;
     xr_vector<Visible> m_visible;
     xr_vector<std::pair<float, u32>> m_wanted; // clusters with fewer ranks than their distance needs
-    xr_vector<TriIn> m_slot_tris[cluster_side * cluster_side]; // AddJob
+
+    // The ground task (PrepareGround): its data is touched by Calc only while no task runs
+    std::future<void> m_ground_task;
+    xr_vector<u32> m_ground_request; // clusters, nearest first
+    xr_vector<Ground> m_ground_done;
+    xr_vector<TriIn> m_ground_tris;
+    xrXRC m_xrc;
+    xr_vector<TriIn> m_slot_tris[cluster_side * cluster_side];
 
     // GPU
     ID3D11Buffer* m_pool{};
@@ -176,9 +189,12 @@ private:
 
     float Threshold(float dist) const; // fraction of the ranks drawn at a distance
     u32 PagesNeeded(float dist) const;
+    u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
     float ShadowRadius() const;
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);
-    bool AddJob(u32 cluster_id, Resident& r, u32 pages_to);
+    void PrepareGround(); // background task
+    bool BuildGround(u32 cluster_id);
+    bool AddJob(const Ground& g, Resident& r, u32 pages_to);
 };
