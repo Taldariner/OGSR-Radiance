@@ -7,7 +7,7 @@
 // A cluster is a grid of 128 x 128 cells of 6.25 cm. Cell ranks run in bit-reversed Morton order, so the first N ranks cover the
 // cluster evenly for any N: the density is the fraction of the ranks drawn, and it falls smoothly with the distance.
 
-#define GG_PAGE 256 // blades per pool page, also the compute group size
+#define GG_PAGE 64 // blades per pool page, also the compute group size
 #define GG_RANK_BITS 14
 #define GG_RANKS 16384 // cells (ranks) per cluster
 #define GG_CLUSTER 8.0 // m
@@ -62,5 +62,10 @@ float gg_blade_yaw(const gg_blade b) { return float(b.a >> 22) * (6.28318530 / 1
 
 // The list entry of a visible blade: pool index [0, 22), size near the density threshold [22, 32)
 #define GG_INDEX_MASK 0x3FFFFF
+
+// The page record of the cull: first rank [0, 14), the lists it goes to (DetailGPU::page_view, page_shadow)
+#define GG_PAGE_RANK 0x3FFF
+#define GG_PAGE_VIEW 0x80000000u
+#define GG_PAGE_SHADOW 0x40000000u
 
 #endif

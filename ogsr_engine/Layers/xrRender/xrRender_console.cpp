@@ -386,7 +386,8 @@ class CCC_detail_radius : public CCC_Integer
 public:
     void apply()
     {
-        dm_current_size = iFloor((float)ps_r__detail_radius / 4) * 2;
+        // The CPU grass up to 300 m (its cache grows as the square of it); the GPU grass (r__grass_gpu 1) uses the whole radius
+        dm_current_size = iFloor((float)std::min(ps_r__detail_radius, 300) / 4) * 2;
         dm_current_cache1_line = dm_current_size * 2 / 4; // assuming cache1_count = 4
         dm_current_cache_line = dm_current_size + 1 + dm_current_size;
         dm_current_cache_size = dm_current_cache_line * dm_current_cache_line;
@@ -762,9 +763,9 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "r__geometry_lod", &ps_r__LOD, 0.5f, 3.f);
     CMD4(CCC_Float, "r__lod_k", &ps_r__LOD_k, 0.1f, 10.f);
 
-    CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 70, 300);
-    CMD4(CCC_detail_reset, "r__detail_density", &ps_current_detail_density, 0.2f, 0.9f);
-    CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.7f, 2.0f);
+    CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 70, 1000);
+    CMD4(CCC_detail_reset, "r__detail_density", &ps_current_detail_density, 0.1f, 0.9f); // the CPU grass: 0.2 at least
+    CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.5f, 2.0f);
     // GPU grass (DetailManager_GPU.h): 1 = on; the distance of the full density, beyond it falls as (near / d)^2 to 0 at r__detail_radius
     CMD4(CCC_Integer, "r__grass_gpu", &ps_r__grass_gpu, 0, 1);
     CMD4(CCC_Float, "r__grass_gpu_near", &ps_r__grass_gpu_near, 5.f, 300.f);

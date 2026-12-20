@@ -1,4 +1,4 @@
-// GPU grass (grass_gpu.h): generates ranks [gg_gen_job.y, + 256 x pages) of one cluster into its pool pages, one group per page.
+// GPU grass (grass_gpu.h): generates ranks [gg_gen_job.y, + GG_PAGE x pages) of one cluster into its pool pages, one group per page.
 // The same rules as CDetailManager::cache_Decompress: the detail models of the slot with their palette (density at the slot corners),
 // the ground from a ray down from the top of the slot (the non-passable triangles of the slot, given by the CPU), the slope limit.
 // Every value comes from a hash of the cluster and the rank, so the same level always grows the same grass.
@@ -9,7 +9,7 @@ cbuffer grass_gpu_gen
 {
     float4 gg_gen_origin; // x, z of the cluster corner, the cluster x, z in the level grid
     float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), -
-    float4 gg_gen_pages[16]; // the pool pages of the job, 4 per entry
+    float4 gg_gen_pages[64]; // the pool pages of the job (DetailGPU::cluster_pages), 4 per entry
 }
 
 struct gg_slot_in

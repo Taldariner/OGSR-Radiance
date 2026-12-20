@@ -98,7 +98,7 @@ void CDetailManager::cache_Decompress(Slot* S)
     }
 
     // Prepare to selection
-    float density = ps_current_detail_density;
+    float density = std::max(ps_current_detail_density, 0.2f); // below: the GPU grass only (4x the blades of 0.2 at 0.1)
     float jitter = density / 1.7f;
     u32 d_size = iCeil(dm_slot_size / density);
     svector<int, dm_obj_in_slot> selected;

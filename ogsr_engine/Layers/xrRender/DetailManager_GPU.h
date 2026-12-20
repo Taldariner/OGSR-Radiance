@@ -7,7 +7,10 @@
 //
 // The cells of a cluster have ranks (bit-reversed Morton, grass_gpu.h): the density is the fraction of the ranks drawn, full up to
 // r__grass_gpu_near, then falling as (near / d)^2 to 0 at r__detail_radius. A cluster holds the ranks it needs at its distance
-// (pages of 256 blades), more are appended when the camera comes closer, the far ones freed.
+// (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
+//
+// The sun shadows have their own lists: the blades around the camera up to the last cascade with grass (ssfx_grass_shadows.x), seen or
+// not, shrinking to 0 towards its edge.
 
 #include "detailformat.h"
 
@@ -18,18 +21,22 @@ class light;
 class DetailGPU
 {
 public:
-    static constexpr u32 page_blades = 256;
+    static constexpr u32 page_blades = 64; // grass_gpu.h GG_PAGE
     static constexpr u32 cluster_side = 4; // slots
     static constexpr float cluster_size = cluster_side * DETAIL_SLOT_SIZE;
     static constexpr u32 cluster_ranks = 128 * 128;
     static constexpr u32 cluster_pages = cluster_ranks / page_blades;
+    static constexpr u32 block_side = 8; // clusters per side of a block (64 m), culled first
     static constexpr u32 max_types = 64;
+    static constexpr u32 max_lists = max_types * 2; // per detail model: the view, the sun shadows
     static constexpr u32 max_slot_tris = 1024;
     static constexpr u32 max_gen_tris = 131072; // per frame
-    static constexpr u32 max_gen_jobs = 64; // per frame while the level is precached
-    static constexpr u32 frame_gen_jobs = 16; // per frame in the game
-    static constexpr u32 max_pool_pages = 16384; // the list entry keeps 22 bits of the pool index
+    static constexpr u32 max_gen_jobs = 64; // per frame
+    static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
+
+    // The page record of the cull: first rank and the lists it goes to
+    static constexpr u32 page_view = 1u << 31, page_shadow = 1u << 30;
 
     struct Blade // grass_gpu.h gg_blade
     {
@@ -69,6 +76,12 @@ private:
         u32 resident{u32(-1)}; // in m_residents
     };
 
+    struct Block // block_side x block_side clusters
+    {
+        vis_data vis;
+        bool grass{};
+    };
+
     struct Resident
     {
         u32 cluster;
@@ -85,34 +98,47 @@ private:
         u32 slot_first; // in m_gen_slots
     };
 
+    struct Visible
+    {
+        float d;
+        u32 cluster;
+        u32 lists; // page_view, page_shadow
+        bool operator<(const Visible& o) const { return d < o.d; }
+    };
+
     CDetailManager& m_dm;
     bool m_ok{};
     bool m_pool_full_logged{};
 
-    // Level grid of clusters
+    // Level grid of clusters, of blocks
     u32 m_cx{}, m_cz{};
     xr_vector<Cluster> m_clusters;
+    u32 m_bx{}, m_bz{};
+    xr_vector<Block> m_blocks;
+
     xr_vector<Resident> m_residents;
     xr_vector<u16> m_free_pages;
     u32 m_pool_pages{};
+    u32 m_pool_limit{max_pool_pages}; // lowered when the pool can't grow (video memory)
 
     // Frame data: written by Calc, read by Prepare / Render
-    xr_vector<u32> m_vis_pages; // pairs: pool page, first rank
+    xr_vector<u32> m_vis_pages; // pairs: pool page, first rank | lists
     xr_vector<Job> m_jobs;
     bool m_jobs_done{true}; // m_jobs dispatched by Prepare; else kept for the next frame (no Prepare in a frame Render skips)
     xr_vector<SlotIn> m_gen_slots;
     xr_vector<TriIn> m_gen_tris;
-    u32 m_type_count[max_types]{}; // list capacity per detail model
-    u32 m_type_base[max_types]{};
+    u32 m_type_count[max_lists]{}; // list capacity per detail model: the view, then the sun shadows
+    u32 m_type_base[max_lists]{};
     u32 m_list_size{};
 
     // Culling constants of the frame (Calc)
     Fvector4 m_planes[6]{};
     u32 m_planes_n{};
     Fvector m_eye{};
+    float m_shadow_radius{}; // 0: no grass in the sun shadows
 
     xrXRC m_xrc;
-    xr_vector<std::pair<float, u32>> m_visible; // distance, cluster
+    xr_vector<Visible> m_visible;
     xr_vector<std::pair<float, u32>> m_wanted; // clusters with fewer ranks than their distance needs
     xr_vector<TriIn> m_slot_tris[cluster_side * cluster_side]; // AddJob
 
@@ -120,6 +146,8 @@ private:
     ID3D11Buffer* m_pool{};
     ID3D11ShaderResourceView* m_pool_srv{};
     ID3D11UnorderedAccessView* m_pool_uav{};
+    ID3D11Buffer* m_pool_old{}; // the pool before it grew: copied into the new one by the next Prepare
+    u32 m_pool_old_pages{};
 
     ID3D11Buffer* m_list{};
     ID3D11ShaderResourceView* m_list_srv{};
@@ -141,12 +169,15 @@ private:
     ref_cs m_cs_gen, m_cs_cull;
 
     void LoadClusters();
-    void CreateResources();
+    bool CreateResources();
+    bool GrowPool(u32 pages); // Calc: a bigger pool, the old one kept for the copy
     bool EnsureList(u32 size);
     bool EnsurePages(u32 pairs);
 
     float Threshold(float dist) const; // fraction of the ranks drawn at a distance
     u32 PagesNeeded(float dist) const;
+    float ShadowRadius() const;
+    void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);
     bool AddJob(u32 cluster_id, Resident& r, u32 pages_to);

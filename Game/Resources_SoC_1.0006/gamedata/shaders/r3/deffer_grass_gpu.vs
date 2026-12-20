@@ -10,7 +10,8 @@
 cbuffer grass_gpu_draw
 {
     float4 gg_draw; // list base, list capacity, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_draw_misc; // no waving, -, -, -
+    float4 gg_draw_misc; // no waving, 1 / r__grass_gpu_near, widening limit, -
+    float4 gg_draw_eye; // the camera of the cull, -
     float4 gg_light; // shadow of a light: its position, squared range (w <= 0: no light)
 }
 
@@ -45,8 +46,11 @@ v2p_grass main(v_grass_gpu v)
 
     float s, c;
     sincos(gg_blade_yaw(b), s, c);
-    const float3 I = (c * T0 - s * B0) * scale;
-    const float3 K = (s * T0 + c * B0) * scale;
+    // Beyond r__grass_gpu_near a blade stands for (d / near)^2 cells: wider by d / near (up to the limit), the cover does not fade with
+    // the thinning
+    const float widen = clamp(distance(b.pos, gg_draw_eye.xyz) * gg_draw_misc.y, 1.0, gg_draw_misc.z);
+    const float3 I = (c * T0 - s * B0) * (scale * widen);
+    const float3 K = (s * T0 + c * B0) * (scale * widen);
     const float3 Js = J * scale;
 
     const float3x4 m_xform = float3x4(
