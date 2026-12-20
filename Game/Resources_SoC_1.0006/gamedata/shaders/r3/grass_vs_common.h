@@ -49,9 +49,15 @@ v2p_grass grass_vs(const float3x4 m_xform, const float4 vpos, const float4 misc,
         float3 wind_result = ssfx_wind_grass(P.xyz, H, wset);
         pos = float4(P.xyz + wind_result.xyz, 1);
 
-        wind_setup wset_old = ssfx_wind_setup(true);
-        float3 wind_result_old = ssfx_wind_grass(P.xyz, H, wset_old, true);
-        w_pos_previous = float4(P.xyz + wind_result_old.xyz, 1);
+        // The previous frame is for the motion vectors only: not in the shadow maps (m_taa_jitter_disable)
+        if (!m_taa_jitter_disable)
+        {
+            wind_setup wset_old = ssfx_wind_setup(true);
+            float3 wind_result_old = ssfx_wind_grass(P.xyz, H, wset_old, true);
+            w_pos_previous = float4(P.xyz + wind_result_old.xyz, 1);
+        }
+        else
+            w_pos_previous = pos;
 #endif
 
     // INTERACTIVE GRASS - SSS Update 15.4
@@ -62,9 +68,12 @@ v2p_grass grass_vs(const float3x4 m_xform, const float4 vpos, const float4 misc,
         pos.xz += bp.xz * 2.0f * bp.height * H;
         pos.y -= bp.down * 0.6f * bp.height * H;
 
-        const bender_push bp_old = bender_sample(w_pos_previous.xyz, true);
-        w_pos_previous.xz += bp_old.xz * 2.0f * bp_old.height * H;
-        w_pos_previous.y -= bp_old.down * 0.6f * bp_old.height * H;
+        if (!m_taa_jitter_disable)
+        {
+            const bender_push bp_old = bender_sample(w_pos_previous.xyz, true);
+            w_pos_previous.xz += bp_old.xz * 2.0f * bp_old.height * H;
+            w_pos_previous.y -= bp_old.down * 0.6f * bp_old.height * H;
+        }
 #endif
     }
 
