@@ -123,6 +123,8 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     m_cs_cull = DEV->_CreateCS("grass_gpu_cull");
 
     LoadClusters();
+    m_gen_fill = ps_r__grass_gpu_fill;
+    m_gen_slope = ps_ssfx_terrain_grass_slope;
     m_ok = true;
 
     Msg("* [%s] GPU grass: [%u] x [%u] clusters, pool [%u] blades", __FUNCTION__, m_cx, m_cz, m_pool_pages * page_blades);
@@ -369,6 +371,16 @@ void DetailGPU::RemoveResident(const u32 index)
         m_clusters[m_residents[index].cluster].resident = index;
     }
     m_residents.pop_back();
+}
+
+void DetailGPU::FreeAll()
+{
+    for (Resident& r : m_residents)
+    {
+        FreePages(r, 0);
+        m_clusters[r.cluster].resident = u32(-1);
+    }
+    m_residents.clear();
 }
 
 // Free the far clusters, trim the ones over their need by a half (against back and forth)
@@ -645,6 +657,14 @@ void DetailGPU::Calc()
     // Generation of the missing ranks, nearest first: the ground of the clusters is prepared by a background task (the CDB queries, any
     // number per frame), its result becomes the jobs of the next Calc; each cluster gets the ranks it needs gen_ahead closer
     const bool ground_idle = !m_ground_task.valid() || m_ground_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+
+    // New generation settings: all the grass again (no job of the old ones in flight)
+    if (can_generate && (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope))
+    {
+        FreeAll();
+        m_gen_fill = ps_r__grass_gpu_fill;
+        m_gen_slope = ps_ssfx_terrain_grass_slope;
+    }
     if (can_generate && ground_idle)
     {
         ZoneScopedN("DetailGPU::Calc generate");
@@ -790,7 +810,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
                 pages[p] = float(job.pages[p]);
 
             cmd_list.set_c("gg_gen_origin", ox, oz, float(cx), float(cz));
-            cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), ps_ssfx_terrain_grass_slope, 0.f);
+            cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, 1.f + 4.f * m_gen_fill);
             cmd_list.set_ConstantDirect(c_pages, pages, sizeof pages);
             cmd_list.set_CS_SRV(0, m_slots_in_srv);
             cmd_list.set_CS_SRV(1, m_tris_in_srv);

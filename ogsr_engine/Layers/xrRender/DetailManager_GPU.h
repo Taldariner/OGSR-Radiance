@@ -144,6 +144,10 @@ private:
     Fvector m_eye{};
     float m_shadow_radius{}; // 0: no grass in the sun shadows
 
+    // The generation settings of the blades in the pool: all the grass is generated again when they change
+    float m_gen_fill{};
+    float m_gen_slope{};
+
     xr_vector<Visible> m_visible;
     xr_vector<std::pair<float, u32>> m_wanted; // clusters with fewer ranks than their distance needs
 
@@ -194,6 +198,7 @@ private:
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);
+    void FreeAll();
     void PrepareGround(); // background task
     bool BuildGround(u32 cluster_id);
     bool AddJob(const Ground& g, Resident& r, u32 pages_to);

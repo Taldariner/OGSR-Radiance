@@ -8,7 +8,7 @@
 cbuffer grass_gpu_gen
 {
     float4 gg_gen_origin; // x, z of the cluster corner, the cluster x, z in the level grid
-    float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), -
+    float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), fill exponent (r__grass_gpu_fill)
     float4 gg_gen_pages[64]; // the pool pages of the job (DetailGPU::cluster_pages), 4 per entry
 }
 
@@ -74,7 +74,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     for (uint i = 0; i < 4; ++i)
     {
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
-        const float density = lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y);
+        const float density = 1.0 - pow(1.0 - lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y), gg_gen_job.w); // filled: 1 - (1 - d)^e
         const float r_density = gg_rand(seed), r_pick = gg_rand(seed);
         if (ids[i] != GG_TYPE_NONE && r_density < density)
         {
