@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "dxRenderDeviceRender.h"
 #include "detailmodel.h"
 #include <Utilities\FlexibleVertexFormat.h>
 

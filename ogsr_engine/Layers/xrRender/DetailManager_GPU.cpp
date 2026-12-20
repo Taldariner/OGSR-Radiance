@@ -2,6 +2,7 @@
 
 #include "DetailManager.h"
 #include "DetailManager_GPU.h"
+#include "dxRenderDeviceRender.h"
 
 #include "../../xr_3da/gamemtllib.h"
 

@@ -1,7 +1,8 @@
 // GPU grass (grass_gpu.h): every frame, the blades of the visible pages (clusters nearest first) go into the list of their detail model,
 // and its DrawIndexedInstancedIndirect instance count. One group per page.
-//   Density: a blade is drawn while its rank fraction is below the threshold at its distance (full up to D0, then (D0 / d)^2, to 0 at
-//   the radius); near the threshold it shrinks to 0, so blades never pop.
+//   Density: a blade is drawn while its rank fraction is below the threshold at its distance: the near fraction up to D0, then
+//   (D0 / d)^2, to 0 at the radius. Near its own threshold (of the curve without the near cap, so the blades within D0 keep their size)
+//   a blade shrinks to 0: blades never pop.
 
 #include "grass_gpu.h"
 
@@ -22,11 +23,8 @@ StructuredBuffer<uint2> gg_pages : register(t1); // pool page, first rank
 RWStructuredBuffer<uint> gg_list : register(u0);
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per detail model, 5 uints
 
-float gg_threshold(const float d2)
-{
-    const float t = gg_thin.x * min(1.0, gg_thin.y / max(d2, 0.0001));
-    return t * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w);
-}
+// The rank fraction at a distance without the near cap
+float gg_threshold(const float d2) { return gg_thin.x * gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w); }
 
 [numthreads(GG_PAGE, 1, 1)]
 void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
@@ -42,7 +40,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     const float3 to = b.pos - gg_eye.xyz;
     const float T = gg_threshold(dot(to, to));
     const float r = (float(page.y + tid) + 0.5) * (1.0 / GG_RANKS);
-    if (r >= T)
+    if (r >= min(T, gg_thin.x))
         return;
 
     const float size = saturate((T - r) / T * gg_cull_misc.y);
