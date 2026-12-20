@@ -608,6 +608,32 @@ void DetailGPU::TrimResidents(const float R)
     }
 }
 
+// The nearest grass first, always: the pages of the clusters farther than dist (by a cluster, against back and forth), their last ranks
+// (the far ones thin out, never empty at once), for a cluster that can't get them from the full pool
+void DetailGPU::StealPages(const float dist, const u32 count)
+{
+    if (m_steal.empty())
+    {
+        for (u32 i = 0; i < m_residents.size(); ++i)
+            m_steal.emplace_back(distance_to_box(m_eye, m_clusters[m_residents[i].cluster].vis.box), i);
+        std::sort(m_steal.begin(), m_steal.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    }
+
+    u32 got{};
+    for (const auto& [d, index] : m_steal)
+    {
+        if (got >= count || d <= dist + cluster_size)
+            break;
+        Resident& r = m_residents[index];
+        // Not the pages a job of this frame writes
+        if (std::any_of(m_jobs.begin(), m_jobs.end(), [&](const Job& j) { return j.cluster == r.cluster; }))
+            continue;
+        const u32 take = std::min(r.pages_n, count - got);
+        FreePages(r, r.pages_n - take);
+        got += take;
+    }
+}
+
 // Background task: the slots and the ground triangles of the requested clusters (nearest first), in a time budget
 void DetailGPU::PrepareGround()
 {
@@ -885,6 +911,7 @@ void DetailGPU::Calc()
         ZoneScopedN("DetailGPU::Calc generate");
         if (m_ground_task.valid())
             m_ground_task.get();
+        m_steal.clear();
 
         for (const Ground& g : m_ground_done)
         {
@@ -912,6 +939,9 @@ void DetailGPU::Calc()
                     m_pool_limit = m_pool_pages;
                 }
             }
+
+            if (const u32 short_of = need - r.pages_n; m_free_pages.size() < short_of && !m_pool_old && m_pool_pages >= m_pool_limit)
+                StealPages(d, short_of - u32(m_free_pages.size()));
 
             if (!AddJob(g, r, need))
                 break; // the rest is asked again

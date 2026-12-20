@@ -148,6 +148,7 @@ private:
     float m_scale{1.f};
     float m_scale_target{1.f};
     xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled
+    xr_vector<std::pair<float, u32>> m_steal; // StealPages: the residents, farthest first (built once per Calc)
 
     // The generation settings of the blades in the pool: all the grass is generated again when they change
     float m_gen_fill{};
@@ -223,4 +224,5 @@ private:
     void PrepareGround(); // background task
     bool BuildGround(u32 cluster_id);
     bool AddJob(const Ground& g, Resident& r, u32 pages_to);
+    void StealPages(float dist, u32 count); // the pool at its limit: the last ranks of the farthest clusters to a nearer one
 };
