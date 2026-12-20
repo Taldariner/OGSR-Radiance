@@ -90,7 +90,7 @@ bool shader_exists(LPCSTR file)
 DetailGPU::DetailGPU(CDetailManager& dm)
     : m_dm(dm)
 {
-    if (!DEV->_lua_HasShader("details_gpu") || !shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("deffer_grass_gpu.vs"))
+    if (!shader_exists("details_gpu.s") || !shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("deffer_grass_gpu.vs"))
     {
         Msg("! [%s] the shaders of the GPU grass are missing: the CPU grass", __FUNCTION__);
         return;

@@ -153,7 +153,9 @@ void CDetail::Load(IReader* S, LPCSTR texture)
     S->r_stringZ(fnS, sizeof(fnS));
     S->r_stringZ(fnT, sizeof(fnT));
     shader.create(fnS, texture && texture[0] ? texture : fnT);
-    if (DEV->_lua_HasShader("details_gpu"))
+    string_path gpu_shader;
+    strconcat(sizeof(gpu_shader), gpu_shader, RImplementation.getShaderPath(), "details_gpu.s");
+    if (FS.exist(fsgame::game_shaders, gpu_shader))
         shader_gpu.create("details_gpu", texture && texture[0] ? texture : fnT);
 
     // Params
