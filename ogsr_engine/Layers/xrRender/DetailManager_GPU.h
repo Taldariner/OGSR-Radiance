@@ -185,7 +185,22 @@ private:
 
     ref_cs m_cs_gen, m_cs_cull;
 
+    // The grass cover of the terrain (grass_cover.h): a texel per detail slot, the colour of its grass and how much ground it covers
+    ID3D11Texture2D* m_cover{};
+    ID3D11UnorderedAccessView* m_cover_uav{};
+    ref_texture m_cover_tex; // $user$grass_cover
+    ID3D11Buffer* m_level_slots{};
+    ID3D11ShaderResourceView* m_level_slots_srv{};
+    ID3D11Buffer* m_colors{};
+    ID3D11ShaderResourceView* m_colors_srv{};
+    ID3D11UnorderedAccessView* m_colors_uav{};
+    Fvector4 m_type_rect[max_types]{}; // UV bounds of the detail models
+    ref_cs m_cs_color, m_cs_cover;
+    bool m_cover_dirty{true}, m_cover_ready{};
+
     void LoadClusters();
+    void CreateCover();
+    void BuildCover(CBackend& cmd_list);
     bool CreateResources();
     bool GrowPool(u32 pages); // Calc: a bigger pool, the old one kept for the copy
     bool EnsureList(u32 size);

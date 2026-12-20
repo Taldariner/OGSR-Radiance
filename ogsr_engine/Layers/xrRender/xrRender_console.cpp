@@ -338,6 +338,8 @@ float ps_r__grass_gpu_near = 30.f;
 float ps_r__grass_gpu_falloff = 2.f;
 float ps_r__grass_gpu_widen = 2.5f;
 float ps_r__grass_gpu_fill = 0.f;
+float ps_r__grass_gpu_tint = 0.8f;
+float ps_r__grass_gpu_tint_near = 0.3f;
 
 float ps_r2_gloss_factor = 4.0f;
 
@@ -777,6 +779,9 @@ void xrRender_initconsole()
     CMD4(CCC_Float, "r__grass_gpu_widen", &ps_r__grass_gpu_widen, 1.f, 8.f);
     // the sparse slots of level.details filled: density 1 - (1 - d)^(1 + 4 fill), 0 = as the level made them (regenerates the grass)
     CMD4(CCC_Float, "r__grass_gpu_fill", &ps_r__grass_gpu_fill, 0.f, 1.f);
+    // the terrain takes the colour of its grass (grass_cover.h): strength beyond 3 x near, strength near
+    CMD4(CCC_Float, "r__grass_gpu_tint", &ps_r__grass_gpu_tint, 0.f, 1.f);
+    CMD4(CCC_Float, "r__grass_gpu_tint_near", &ps_r__grass_gpu_tint_near, 0.f, 1.f);
 
 
     CMD4(CCC_Integer, "r__tf_aniso", &ps_r__tf_Anisotropic, 1, 16);

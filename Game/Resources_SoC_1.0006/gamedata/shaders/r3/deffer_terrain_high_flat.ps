@@ -20,6 +20,8 @@
 // Setup
 #include "settings_screenspace_TERRAIN.h"
 
+#include "grass_cover.h"
+
 // Puddles textures
 #ifdef SSFX_PUDDLES
 Texture2D s_puddles_normal;
@@ -367,6 +369,7 @@ f_deffer main(p_bumped I)
 
     // Color
     C.rgb = (Sr.base.rgb + Sg.base.rgb + Sb.base.rgb + Sa.base.rgb) * C.rgb * 2.0;
+    grass_cover_tint(C.rgb, I.position.xyz); // GPU grass: the colour of the grass on the terrain
 
     // Gloss
     float G = 0.001; //float G = Sr.gloss + Sg.gloss + Sb.gloss + Sa.gloss;
