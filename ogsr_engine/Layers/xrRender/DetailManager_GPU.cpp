@@ -18,7 +18,6 @@ constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; grows by a half w
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
-constexpr float widen_max = 2.5f; // the far blades widen as d / r__grass_gpu_near, up to this, for the ranks they stand for
 constexpr float gen_budget = 0.001f, gen_budget_precache = 0.008f; // s per frame for the generation jobs
 constexpr u32 hom_min_pages = 4; // HOM per cluster from this many pages; a far cluster (fewer) is culled by its block, the GPU culls its blades
 
@@ -326,7 +325,7 @@ float DetailGPU::Threshold(const float dist) const
     const float near_fraction = std::min(1.f, 1.f / (256.f * density * density)); // a blade per density^2 m2, 256 cells per m2
     const float D0 = ps_r__grass_gpu_near;
     const float R = float(ps_r__detail_radius);
-    const float t = near_fraction * std::min(1.f, D0 * D0 / std::max(dist * dist, 0.0001f));
+    const float t = near_fraction * std::pow(std::min(1.f, D0 / std::max(dist, 0.0001f)), ps_r__grass_gpu_falloff);
     return t * std::clamp((R - dist) / (radius_fade * R), 0.f, 1.f);
 }
 
@@ -792,7 +791,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
     cmd_list.set_ConstantDirect(c_planes, m_planes, sizeof m_planes);
     cmd_list.set_c("gg_thin", std::min(1.f, 1.f / (256.f * density * density)), _sqr(ps_r__grass_gpu_near), R, 1.f / (radius_fade * R));
-    cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, 0.f, 0.f);
+    cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, ps_r__grass_gpu_falloff * 0.5f, 0.f);
     cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, sizeof lists);
@@ -832,7 +831,8 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
 
         cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", object.m_Flags.is(DO_NO_WAVING) ? 1.f : 0.f, 1.f / ps_r__grass_gpu_near, widen_max, 0.f);
+        cmd_list.set_c("gg_draw_misc", object.m_Flags.is(DO_NO_WAVING) ? 1.f : 0.f, 1.f / ps_r__grass_gpu_near, ps_r__grass_gpu_widen,
+                       ps_r__grass_gpu_falloff * 0.5f);
         cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
         cmd_list.set_c("gg_light", light_sphere);
 

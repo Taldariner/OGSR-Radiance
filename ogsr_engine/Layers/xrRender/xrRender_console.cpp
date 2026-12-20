@@ -335,6 +335,8 @@ float ps_current_detail_scale = 1.f;
 
 int ps_r__grass_gpu = 0;
 float ps_r__grass_gpu_near = 30.f;
+float ps_r__grass_gpu_falloff = 2.f;
+float ps_r__grass_gpu_widen = 2.5f;
 
 float ps_r2_gloss_factor = 4.0f;
 
@@ -769,6 +771,9 @@ void xrRender_initconsole()
     // GPU grass (DetailManager_GPU.h): 1 = on; the distance of the full density, beyond it falls as (near / d)^2 to 0 at r__detail_radius
     CMD4(CCC_Integer, "r__grass_gpu", &ps_r__grass_gpu, 0, 1);
     CMD4(CCC_Float, "r__grass_gpu_near", &ps_r__grass_gpu_near, 5.f, 300.f);
+    // beyond near the density falls as (near / d)^falloff; the far blades widen as (d / near)^(falloff / 2), up to widen
+    CMD4(CCC_Float, "r__grass_gpu_falloff", &ps_r__grass_gpu_falloff, 1.f, 2.f);
+    CMD4(CCC_Float, "r__grass_gpu_widen", &ps_r__grass_gpu_widen, 1.f, 8.f);
 
 
     CMD4(CCC_Integer, "r__tf_aniso", &ps_r__tf_Anisotropic, 1, 16);

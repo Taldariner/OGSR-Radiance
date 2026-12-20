@@ -13,7 +13,7 @@ cbuffer grass_gpu_cull
     float4 gg_eye; // camera position, -
     float4 gg_planes[6]; // view frustum: outside where dot(n, p) + d > r
     float4 gg_thin; // rank fraction drawn near, D0^2, radius, 1 / fade width at the radius
-    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), -, -
+    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), falloff / 2 (r__grass_gpu_falloff), -
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[128]; // the view list, then the sun shadow list per detail model: base, capacity
@@ -26,8 +26,11 @@ StructuredBuffer<uint2> gg_pages : register(t1); // pool page, first rank | list
 RWStructuredBuffer<uint> gg_list : register(u0);
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per list, 5 uints
 
-// The rank fraction at a distance without the near cap
-float gg_threshold(const float d2) { return gg_thin.x * gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w); }
+// The rank fraction at a distance without the near cap: (D0 / d)^falloff
+float gg_threshold(const float d2)
+{
+    return gg_thin.x * pow(gg_thin.y / max(d2, 0.0001), gg_cull_misc.z) * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w);
+}
 
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
 #define GG_SWAY_MARGIN 1.5
