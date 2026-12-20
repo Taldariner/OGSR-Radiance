@@ -20,6 +20,7 @@ constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; grows by a half w
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
+constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many frames
 constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
@@ -230,7 +231,7 @@ bool DetailGPU::EnsureList(const u32 size)
     if (size <= m_list_capacity)
         return true;
 
-    const u32 capacity = std::max(size + size / 2, 65536u);
+    const u32 capacity = std::max(size * 2, 1u << 20); // grown rarely: a new buffer in a frame is a hitch
     ID3D11Buffer* list = create_buffer(capacity * sizeof(u32), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
                                        D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(u32), "grass list");
     ID3D11ShaderResourceView* srv = create_srv(list, capacity);
@@ -258,7 +259,7 @@ bool DetailGPU::EnsurePages(const u32 pairs)
     if (pairs <= m_pages_capacity)
         return true;
 
-    const u32 capacity = std::max(pairs + pairs / 2, 4096u);
+    const u32 capacity = std::max(pairs * 2, 65536u);
     ID3D11Buffer* pages = create_buffer(capacity * 2 * sizeof(u32), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 2 * sizeof(u32),
                                         "grass pages");
     ID3D11ShaderResourceView* srv = create_srv(pages, capacity);
@@ -556,7 +557,9 @@ void DetailGPU::FitPool(const float R)
 {
     ZoneScoped;
 
-    m_fit_t.clear();
+    // Every frame the block rows of its phase; the scale when all the phases are gathered
+    if (m_fit_phase == 0)
+        m_fit_t.clear();
     const DetailHeader& H = m_dm.dtH;
     constexpr u32 block_slots = cluster_side * block_side;
     const auto block_of = [&](const float w, const int offs, const u32 count) {
@@ -566,6 +569,8 @@ void DetailGPU::FitPool(const float R)
     const int z0 = block_of(m_eye.z - R, H.offs_z, m_bz), z1 = block_of(m_eye.z + R, H.offs_z, m_bz);
     for (int bz = z0; bz <= z1; ++bz)
     {
+        if (u32(bz) % fit_frames != m_fit_phase)
+            continue;
         for (int bx = x0; bx <= x1; ++bx)
         {
             const Block& B = m_blocks[u32(bz) * m_bx + u32(bx)];
@@ -587,6 +592,10 @@ void DetailGPU::FitPool(const float R)
         }
     }
 
+    if (++m_fit_phase < fit_frames)
+        return;
+    m_fit_phase = 0;
+
     const float pages_per_t = float(cluster_ranks / page_blades);
     const auto pages_at = [&](const float k) {
         u64 n{};
@@ -596,18 +605,32 @@ void DetailGPU::FitPool(const float R)
     };
 
     const u64 budget = u64(m_pool_limit) * 9 / 10;
-    if (pages_at(1.f) <= budget)
-    {
+    u64 need = pages_at(1.f);
+    if (need <= budget)
         m_scale_target = 1.f;
-        return;
-    }
-    float lo = 0.f, hi = 1.f;
-    for (int i = 0; i < 14; ++i)
+    else
     {
-        const float k = 0.5f * (lo + hi);
-        (pages_at(k) <= budget ? lo : hi) = k;
+        float lo = 0.f, hi = 1.f;
+        for (int i = 0; i < 10; ++i)
+        {
+            const float k = 0.5f * (lo + hi);
+            (pages_at(k) <= budget ? lo : hi) = k;
+        }
+        m_scale_target = std::max(lo, 0.05f);
+        need = budget;
     }
-    m_scale_target = std::max(lo, 0.05f);
+
+    // The pool sized for the radius now, not when the camera runs into the grass: a buffer of tens of MB made then is a hitch
+    const u32 want = u32(std::min<u64>(m_pool_limit, need + need / 8));
+    if (want > m_pool_pages && !m_pool_old)
+    {
+        ZoneScopedN("DetailGPU::GrowPool");
+        if (!GrowPool(want))
+        {
+            Msg("! [%s] the grass pool can't grow to [%u] blades", __FUNCTION__, want * page_blades);
+            m_pool_limit = m_pool_pages;
+        }
+    }
 }
 
 u32 DetailGPU::PagesNeeded(const float dist) const
@@ -663,8 +686,13 @@ void DetailGPU::TrimResidents(const float R)
 {
     // The pool at its limit and nearly full: no slack, the pages go to the clusters short of them
     const bool pressed = m_pool_pages >= m_pool_limit && m_free_pages.size() < cluster_pages * 4;
-    for (u32 i = 0; i < m_residents.size();)
+    // A part of the residents per frame, round and round: all of them in 8 frames, 4 when pressed
+    u32 count = u32(m_residents.size()) / (pressed ? 4 : 8) + 1;
+    while (count-- && !m_residents.empty())
     {
+        if (m_trim_cursor >= m_residents.size())
+            m_trim_cursor = 0;
+        const u32 i = m_trim_cursor;
         Resident& r = m_residents[i];
         const float d = distance_to_box(m_eye, m_clusters[r.cluster].vis.box);
         const u32 need = d > R * 1.1f ? 0 : PagesAhead(d);
@@ -672,10 +700,10 @@ void DetailGPU::TrimResidents(const float R)
             FreePages(r, need);
         if (!r.pages_n)
         {
-            RemoveResident(i);
+            RemoveResident(i); // the last one moved here: the next
             continue;
         }
-        ++i;
+        ++m_trim_cursor;
     }
 }
 
@@ -883,16 +911,13 @@ void DetailGPU::Calc()
     m_shadow_radius = std::min(ShadowRadius(), R);
     UpdateLut();
 
-    if ((Device.dwFrame & 15) == 0 || m_fit_t.empty())
-        FitPool(R);
+    FitPool(R);
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping
     m_scale += (m_scale_target - m_scale) * 0.1f;
     if (std::abs(m_scale_target - m_scale) < 0.002f)
         m_scale = m_scale_target;
     TracyPlot("grass density scale", m_scale);
 
-    // Every 8th frame; every 4th while the pool is short of pages
-    if ((Device.dwFrame & 7) == 0 || (m_free_pages.size() < cluster_pages && (Device.dwFrame & 3) == 0))
     {
         ZoneScopedN("DetailGPU::Calc trim");
         TrimResidents(R);
@@ -1072,7 +1097,12 @@ void DetailGPU::Calc()
     }
     m_list_size = base;
 
-    if (!EnsureList(m_list_size) || !EnsurePages(m_vis_pages.size() / 2))
+    bool buffers_ok;
+    {
+        ZoneScopedN("DetailGPU::Calc buffers");
+        buffers_ok = EnsureList(m_list_size) && EnsurePages(m_vis_pages.size() / 2);
+    }
+    if (!buffers_ok)
     {
         // Out of video memory: nothing this frame
         m_vis_pages.clear();

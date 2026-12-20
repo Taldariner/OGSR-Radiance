@@ -150,7 +150,9 @@ private:
     // Density scale: below 1 when the whole radius would need more pages than the pool has (FitPool); the blades are wider instead
     float m_scale{1.f};
     float m_scale_target{1.f};
-    xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled
+    xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled (gathered over fit_frames)
+    u32 m_fit_phase{};
+    u32 m_trim_cursor{}; // TrimResidents: the next resident, a part of them per frame
     // Threshold over [0, radius] (Calc: no pow per cluster), built again when its settings change
     static constexpr u32 lut_size = 4096;
     float m_lut[lut_size + 1]{};
@@ -224,7 +226,7 @@ private:
 
     float Threshold(float dist, bool scaled = true) const; // fraction of the ranks drawn at a distance (m_lut)
     void UpdateLut();
-    void FitPool(float R); // m_scale_target: the density scale that fits the radius into the pool
+    void FitPool(float R); // m_scale_target: the density scale that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
     float ShadowRadius() const;
