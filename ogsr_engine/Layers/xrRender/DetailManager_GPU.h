@@ -25,8 +25,9 @@ public:
     static constexpr u32 cluster_pages = cluster_ranks / page_blades;
     static constexpr u32 max_types = 64;
     static constexpr u32 max_slot_tris = 1024;
-    static constexpr u32 max_gen_tris = 65536; // per frame
-    static constexpr u32 max_gen_jobs = 16; // per frame
+    static constexpr u32 max_gen_tris = 131072; // per frame
+    static constexpr u32 max_gen_jobs = 64; // per frame while the level is precached
+    static constexpr u32 frame_gen_jobs = 16; // per frame in the game
     static constexpr u32 max_pool_pages = 16384; // the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
 
@@ -98,6 +99,7 @@ private:
     // Frame data: written by Calc, read by Prepare / Render
     xr_vector<u32> m_vis_pages; // pairs: pool page, first rank
     xr_vector<Job> m_jobs;
+    bool m_jobs_done{true}; // m_jobs dispatched by Prepare; else kept for the next frame (no Prepare in a frame Render skips)
     xr_vector<SlotIn> m_gen_slots;
     xr_vector<TriIn> m_gen_tris;
     u32 m_type_count[max_types]{}; // list capacity per detail model
@@ -111,6 +113,8 @@ private:
 
     xrXRC m_xrc;
     xr_vector<std::pair<float, u32>> m_visible; // distance, cluster
+    xr_vector<std::pair<float, u32>> m_wanted; // clusters with fewer ranks than their distance needs
+    xr_vector<TriIn> m_slot_tris[cluster_side * cluster_side]; // AddJob
 
     // GPU
     ID3D11Buffer* m_pool{};

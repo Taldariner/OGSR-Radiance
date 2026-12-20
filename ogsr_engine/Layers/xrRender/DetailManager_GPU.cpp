@@ -310,35 +310,28 @@ void DetailGPU::RemoveResident(const u32 index)
 
 bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
 {
+    if (m_free_pages.empty())
+    {
+        if (!m_pool_full_logged)
+        {
+            m_pool_full_logged = true;
+            Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
+        }
+        return false;
+    }
+
     const DetailHeader& H = m_dm.dtH;
     const u32 cx = cluster_id % m_cx, cz = cluster_id / m_cx;
+    const float ox = float(int(cx * cluster_side) - H.offs_x) * DETAIL_SLOT_SIZE, oz = float(int(cz * cluster_side) - H.offs_z) * DETAIL_SLOT_SIZE;
+    constexpr u32 slots_n = cluster_side * cluster_side;
 
-    Job& job = m_jobs.emplace_back();
-    job.cluster = cluster_id;
-    job.rank_first = r.pages_n * page_blades;
-    job.pages_n = 0;
-    job.slot_first = m_gen_slots.size();
-
-    const u32 slots_before = job.slot_first, tris_before = m_gen_tris.size();
-    const auto rollback = [this, slots_before, tris_before] {
-        m_jobs.pop_back();
-        m_gen_slots.resize(slots_before);
-        m_gen_tris.resize(tris_before);
-        return false;
-    };
-
-    CDB::MODEL* model = g_pGameLevel->ObjectSpace.GetStaticModel();
-    const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
-    const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
-
+    SlotIn slots[slots_n]{};
+    Fbox boxes[slots_n];
     for (u32 z = 0; z < cluster_side; ++z)
     {
         for (u32 x = 0; x < cluster_side; ++x)
         {
-            SlotIn& in = m_gen_slots.emplace_back();
-            in = {};
-            in.tri_first = m_gen_tris.size();
-
+            SlotIn& in = slots[z * cluster_side + x];
             const u32 db_x = cx * cluster_side + x, db_z = cz * cluster_side + z;
             if (db_x < H.size_x && db_z < H.size_z)
                 in.raw = m_dm.dtSlots[db_z * H.size_x + db_x];
@@ -346,43 +339,76 @@ bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
                 for (u32 i = 0; i < dm_obj_in_slot; ++i)
                     in.raw.w_id(i, DetailSlot::ID_Empty);
 
-            if (slot_empty(in.raw))
-                continue;
-
-            // The ground: the triangles of the slot box (cache_Decompress), only those a ray down can hit
-            Fbox box;
-            const float sx = float(int(db_x) - H.offs_x) * DETAIL_SLOT_SIZE, sz = float(int(db_z) - H.offs_z) * DETAIL_SLOT_SIZE;
-            box.min.set(sx, in.raw.r_ybase(), sz);
-            box.max.set(sx + DETAIL_SLOT_SIZE, in.raw.r_ybase() + in.raw.r_yheight(), sz + DETAIL_SLOT_SIZE);
+            Fbox& box = boxes[z * cluster_side + x];
+            box.min.set(ox + x * DETAIL_SLOT_SIZE, in.raw.r_ybase(), oz + z * DETAIL_SLOT_SIZE);
+            box.max.set(box.min.x + DETAIL_SLOT_SIZE, in.raw.r_ybase() + in.raw.r_yheight(), box.min.z + DETAIL_SLOT_SIZE);
             box.grow(EPS_L);
+        }
+    }
 
-            Fvector bC, bD;
-            box.get_CD(bC, bD);
-            m_xrc.box_query(CDB::OPT_FULL_TEST, model, bC, bD);
+    // The ground: one query of the cluster box, each triangle to the slots its bounds reach (cache_Decompress queries each slot box;
+    // a few more triangles change nothing, the ray test is exact). Only the non-passable ones a ray down can hit.
+    for (auto& list : m_slot_tris)
+        list.clear();
 
-            for (u32 i = 0, n = m_xrc.r_count(); i < n; ++i)
+    CDB::MODEL* model = g_pGameLevel->ObjectSpace.GetStaticModel();
+    const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
+    const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
+
+    Fvector bC, bD;
+    m_clusters[cluster_id].vis.box.get_CD(bC, bD);
+    m_xrc.box_query(CDB::OPT_FULL_TEST, model, bC, bD);
+
+    u32 total{};
+    for (u32 i = 0, n = m_xrc.r_count(); i < n; ++i)
+    {
+        const CDB::TRI& T = tris[m_xrc.r_begin()[i].id];
+        if (GMLib.GetMaterialByIdx(T.material)->Flags.test(SGameMtl::flPassable))
+            continue;
+
+        const TriIn tri{{verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]}};
+        Fvector e1, e2, n_up;
+        e1.sub(tri.v[1], tri.v[0]);
+        e2.sub(tri.v[2], tri.v[0]);
+        n_up.crossproduct(e1, e2);
+        if (n_up.y <= 0.f)
+            continue;
+
+        Fbox tb;
+        tb.invalidate();
+        for (const Fvector& v : tri.v)
+            tb.modify(v);
+
+        const auto slot_of = [](const float w, const float o) { return std::clamp(iFloor((w - o) / DETAIL_SLOT_SIZE), 0, int(cluster_side) - 1); };
+        const int x0 = slot_of(tb.min.x, ox), x1 = slot_of(tb.max.x, ox), z0 = slot_of(tb.min.z, oz), z1 = slot_of(tb.max.z, oz);
+        for (int z = z0; z <= z1; ++z)
+        {
+            for (int x = x0; x <= x1; ++x)
             {
-                const CDB::TRI& T = tris[m_xrc.r_begin()[i].id];
-                if (GMLib.GetMaterialByIdx(T.material)->Flags.test(SGameMtl::flPassable))
+                const u32 s = u32(z) * cluster_side + u32(x);
+                if (slot_empty(slots[s].raw) || !tb.intersect(boxes[s]) || m_slot_tris[s].size() == max_slot_tris)
                     continue;
-
-                TriIn tri{{verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]}};
-                Fvector e1, e2, n_up;
-                e1.sub(tri.v[1], tri.v[0]);
-                e2.sub(tri.v[2], tri.v[0]);
-                n_up.crossproduct(e1, e2);
-                if (n_up.y <= 0.f)
-                    continue;
-
-                if (in.tri_count == max_slot_tris)
-                    break;
-                if (m_gen_tris.size() == max_gen_tris)
-                    return rollback(); // the next frame
-
-                m_gen_tris.push_back(tri);
-                ++in.tri_count;
+                m_slot_tris[s].push_back(tri);
+                ++total;
             }
         }
+    }
+
+    if (m_gen_tris.size() + total > max_gen_tris)
+        return false; // the next frame
+
+    Job& job = m_jobs.emplace_back();
+    job.cluster = cluster_id;
+    job.rank_first = r.pages_n * page_blades;
+    job.pages_n = 0;
+    job.slot_first = m_gen_slots.size();
+
+    for (u32 s = 0; s < slots_n; ++s)
+    {
+        SlotIn& in = m_gen_slots.emplace_back(slots[s]);
+        in.tri_first = m_gen_tris.size();
+        in.tri_count = m_slot_tris[s].size();
+        m_gen_tris.insert(m_gen_tris.end(), m_slot_tris[s].begin(), m_slot_tris[s].end());
     }
 
     while (r.pages_n < pages_to && !m_free_pages.empty())
@@ -393,16 +419,6 @@ bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
         job.pages[job.pages_n++] = page;
     }
 
-    if (!job.pages_n)
-    {
-        if (!m_pool_full_logged)
-        {
-            m_pool_full_logged = true;
-            Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
-        }
-        return rollback();
-    }
-
     return true;
 }
 
@@ -411,10 +427,16 @@ void DetailGPU::Calc()
     ZoneScoped;
 
     m_vis_pages.clear();
-    m_jobs.clear();
-    m_gen_slots.clear();
-    m_gen_tris.clear();
     std::fill(std::begin(m_type_count), std::end(m_type_count), 0);
+
+    // The last jobs not dispatched (Render skipped the frame): kept, their pages already count as generated
+    const bool can_generate = m_jobs_done;
+    if (can_generate)
+    {
+        m_jobs.clear();
+        m_gen_slots.clear();
+        m_gen_tris.clear();
+    }
 
     m_eye = Device.vCameraPositionSaved;
 
@@ -442,8 +464,10 @@ void DetailGPU::Calc()
         ++i;
     }
 
-    // Visible clusters, nearest first
+    // Clusters in the radius: the visible ones (to cull, nearest first), the ones short of ranks (to generate, visible or not: no pop-in
+    // when the camera turns)
     m_visible.clear();
+    m_wanted.clear();
     {
         const DetailHeader& H = m_dm.dtH;
         const auto cluster_of = [&](const float w, const int offs, const u32 count) {
@@ -465,6 +489,9 @@ void DetailGPU::Calc()
                 if (d >= R)
                     continue;
 
+                if (PagesNeeded(d) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                    m_wanted.emplace_back(d, id);
+
                 u32 mask = view.getMask();
                 if (view.testAABB(&C.vis.box.min.x, mask) == fcvNone)
                     continue;
@@ -477,17 +504,19 @@ void DetailGPU::Calc()
         std::sort(m_visible.begin(), m_visible.end());
     }
 
-    // Generation of the missing ranks (nearest first), the pages to cull, the list size per detail model
-    bool can_generate = true;
-    for (const auto& [d, id] : m_visible)
+    // Generation of the missing ranks, nearest first; more while the level is precached, so it starts with all of its grass
+    if (can_generate && !m_wanted.empty())
     {
-        Cluster& C = m_clusters[id];
-        const u32 need = PagesNeeded(d);
-        if (!need)
-            continue;
+        const u32 budget = Device.dwPrecacheFrame ? max_gen_jobs : frame_gen_jobs;
+        if (m_wanted.size() > budget)
+            std::partial_sort(m_wanted.begin(), m_wanted.begin() + budget, m_wanted.end());
+        else
+            std::sort(m_wanted.begin(), m_wanted.end());
 
-        if (can_generate && (C.resident == u32(-1) || m_residents[C.resident].pages_n < need))
+        for (u32 i = 0; i < std::min(budget, u32(m_wanted.size())); ++i)
         {
+            const auto [d, id] = m_wanted[i];
+            Cluster& C = m_clusters[id];
             if (C.resident == u32(-1))
             {
                 C.resident = m_residents.size();
@@ -495,15 +524,21 @@ void DetailGPU::Calc()
                 r.cluster = id;
                 r.pages_n = 0;
             }
-            if (m_jobs.size() == max_gen_jobs || !AddJob(id, m_residents[C.resident], need))
-                can_generate = false;
+            if (!AddJob(id, m_residents[C.resident], PagesNeeded(d)))
+                break;
         }
+    }
+    m_jobs_done = m_jobs.empty();
 
+    // The pages to cull, the list size per detail model
+    for (const auto& [d, id] : m_visible)
+    {
+        const Cluster& C = m_clusters[id];
         if (C.resident == u32(-1))
             continue;
 
         const Resident& r = m_residents[C.resident];
-        const u32 pages = std::min(r.pages_n, need);
+        const u32 pages = std::min(r.pages_n, PagesNeeded(d));
         for (u32 p = 0; p < pages; ++p)
         {
             m_vis_pages.push_back(r.pages[p]);
@@ -579,6 +614,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
             cmd_list.set_CS_UAV(0, m_pool_uav);
             cmd_list.Dispatch(job.pages_n, 1, 1);
         }
+        m_jobs_done = true;
     }
 
     // Indirect args: the index count of each model, no instances yet

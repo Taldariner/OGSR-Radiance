@@ -26,49 +26,70 @@ RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args
 // The rank fraction at a distance without the near cap
 float gg_threshold(const float d2) { return gg_thin.x * gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w); }
 
+// The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
+#define GG_SWAY_MARGIN 1.5
+
+// Visible blades per detail model in the group, then one atomic per model to the instance count instead of one per blade
+groupshared uint gs_count[64];
+groupshared uint gs_first[64];
+
 [numthreads(GG_PAGE, 1, 1)]
 void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
 {
+    if (tid < 64)
+        gs_count[tid] = 0;
+    GroupMemoryBarrierWithGroupSync();
+
     const uint2 page = gg_pages[group.x];
     const uint index = page.x * GG_PAGE + tid;
     const gg_blade b = gg_pool[index];
-
     const uint type = gg_blade_type(b);
-    if (type == GG_TYPE_NONE)
-        return;
 
-    const float3 to = b.pos - gg_eye.xyz;
-    const float T = gg_threshold(dot(to, to));
-    const float r = (float(page.y + tid) + 0.5) * (1.0 / GG_RANKS);
-    if (r >= min(T, gg_thin.x))
-        return;
+    bool visible = type != GG_TYPE_NONE;
+    uint size_q = 0;
 
-    const float size = saturate((T - r) / T * gg_cull_misc.y);
-
-    const float4 tp = gg_types[type];
-    const float scale = lerp(tp.z, tp.w, gg_blade_scale(b)) * size;
-    const float3 c = b.pos + float3(0, tp.x * scale, 0);
-    const float radius = tp.y * scale;
-
-    const uint planes = (uint)gg_cull_misc.x;
-    for (uint i = 0; i < planes; ++i)
+    if (visible)
     {
-        if (dot(gg_planes[i].xyz, c) + gg_planes[i].w > radius)
-            return;
+        const float3 to = b.pos - gg_eye.xyz;
+        const float T = gg_threshold(dot(to, to));
+        const float r = (float(page.y + tid) + 0.5) * (1.0 / GG_RANKS);
+        size_q = (uint)round(saturate((T - r) / T * gg_cull_misc.y) * 1023.0);
+        visible = r < min(T, gg_thin.x) && size_q > 0; // a blade shrunk to nothing is not drawn
     }
 
-    if (gg_cabin[3].w > 0)
+    if (visible)
+    {
+        const float4 tp = gg_types[type];
+        const float scale = lerp(tp.z, tp.w, gg_blade_scale(b)) * (float(size_q) * (1.0 / 1023.0));
+        const float3 c = b.pos + float3(0, tp.x * scale, 0);
+        const float radius = tp.y * scale * GG_SWAY_MARGIN;
+
+        const uint planes = (uint)gg_cull_misc.x;
+        for (uint i = 0; i < planes; ++i)
+            visible = visible && dot(gg_planes[i].xyz, c) + gg_planes[i].w <= radius;
+    }
+
+    if (visible && gg_cabin[3].w > 0)
     {
         const float4 P = float4(b.pos, 1);
         const float3 L = float3(dot(gg_cabin[0], P), dot(gg_cabin[1], P), dot(gg_cabin[2], P));
-        if (all(abs(L) <= gg_cabin[3].xyz))
-            return;
+        visible = any(abs(L) > gg_cabin[3].xyz);
     }
 
-    uint slot;
-    gg_args.InterlockedAdd(type * 20 + 4, 1, slot);
+    uint local = 0;
+    if (visible)
+        InterlockedAdd(gs_count[type], 1, local);
+    GroupMemoryBarrierWithGroupSync();
 
-    const float2 list = gg_lists[type].xy;
-    if (slot < (uint)list.y)
-        gg_list[(uint)list.x + slot] = index | ((uint)round(size * 1023.0) << 22);
+    if (tid < 64 && gs_count[tid])
+        gg_args.InterlockedAdd(tid * 20 + 4, gs_count[tid], gs_first[tid]);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (visible)
+    {
+        const uint slot = gs_first[type] + local;
+        const float2 list = gg_lists[type].xy;
+        if (slot < (uint)list.y)
+            gg_list[(uint)list.x + slot] = index | (size_q << 22);
+    }
 }
