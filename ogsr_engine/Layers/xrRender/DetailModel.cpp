@@ -14,6 +14,13 @@ constexpr D3DVERTEXELEMENT9 dwDecl[]{
     D3DDECL_END()
 };
 
+// GPU grass: the instance comes from the blade pool (deffer_grass_gpu.vs)
+constexpr D3DVERTEXELEMENT9 dwDeclGPU[]{
+    {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+    {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+    D3DDECL_END()
+};
+
 CDetail::~CDetail() {}
 
 void CDetail::Unload()
@@ -29,7 +36,9 @@ void CDetail::Unload()
         indices = nullptr;
     }
     shader.destroy();
+    shader_gpu.destroy();
     DetailGeom.destroy();
+    GeomGPU.destroy();
     _RELEASE(DetailVb);
     _RELEASE(DetailIb);
 }
@@ -125,6 +134,7 @@ void CDetail::LoadGeom()
     DXUT_SetDebugName(DetailIb, "CDetail IB");
 
     DetailGeom.create(dwDecl, DetailVb, DetailIb);
+    GeomGPU.create(dwDeclGPU, DetailVb, DetailIb);
 
     constexpr size_t last_it = FVF::GetDeclLength(dwDecl) - 1;
     for (size_t it{2}; it <= last_it; ++it)
@@ -142,6 +152,8 @@ void CDetail::Load(IReader* S, LPCSTR texture)
     S->r_stringZ(fnS, sizeof(fnS));
     S->r_stringZ(fnT, sizeof(fnT));
     shader.create(fnS, texture && texture[0] ? texture : fnT);
+    if (DEV->_lua_HasShader("details_gpu"))
+        shader_gpu.create("details_gpu", texture && texture[0] ? texture : fnT);
 
     // Params
     m_Flags.assign(S->r_u32());

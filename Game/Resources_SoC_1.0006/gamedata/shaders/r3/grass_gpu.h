@@ -1,0 +1,66 @@
+#ifndef GRASS_GPU_H
+#define GRASS_GPU_H
+
+// GPU grass (r__grass_gpu 1, DetailManager_GPU.cpp): the blades of an 8 x 8 m cluster are generated once into a pool on the GPU
+// (grass_gpu_gen.cs), every frame grass_gpu_cull.cs picks the visible ones into a list per detail model, deffer_grass_gpu.vs draws them.
+//
+// A cluster is a grid of 128 x 128 cells of 6.25 cm. Cell ranks run in bit-reversed Morton order, so the first N ranks cover the
+// cluster evenly for any N: the density is the fraction of the ranks drawn, and it falls smoothly with the distance.
+
+#define GG_PAGE 256 // blades per pool page, also the compute group size
+#define GG_RANK_BITS 14
+#define GG_RANKS 16384 // cells (ranks) per cluster
+#define GG_CLUSTER 8.0 // m
+#define GG_CELL (GG_CLUSTER / 128.0)
+#define GG_TYPE_NONE 63 // no blade in the cell
+
+// 20 bytes, DetailGPU::Blade
+struct gg_blade
+{
+    float3 pos; // the ground point
+    uint a; // detail model [0, 6), hemi [6, 14), scale random [14, 22), yaw [22, 32)
+    uint b; // ground normal, octahedral around +y, 16:16
+};
+
+uint gg_hash(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float gg_rand(inout uint seed)
+{
+    seed = gg_hash(seed);
+    return float(seed >> 8) * (1.0 / 16777216.0);
+}
+
+uint gg_pack_normal(float3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    const float2 e = n.y >= 0.0 ? n.xz : (1.0 - abs(n.zx)) * (n.xz >= 0.0 ? 1.0 : -1.0);
+    const uint2 q = (uint2)round(saturate(e * 0.5 + 0.5) * 65535.0);
+    return q.x | (q.y << 16);
+}
+
+float3 gg_unpack_normal(const uint p)
+{
+    const float2 e = float2(p & 0xFFFF, p >> 16) * (2.0 / 65535.0) - 1.0;
+    float3 n = float3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    const float t = saturate(-n.y);
+    n.xz += n.xz >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+uint gg_blade_type(const gg_blade b) { return b.a & 63; }
+float gg_blade_hemi(const gg_blade b) { return float((b.a >> 6) & 255) / 255.0; }
+float gg_blade_scale(const gg_blade b) { return float((b.a >> 14) & 255) / 255.0; }
+float gg_blade_yaw(const gg_blade b) { return float(b.a >> 22) * (6.28318530 / 1024.0); }
+
+// The list entry of a visible blade: pool index [0, 22), size near the density threshold [22, 32)
+#define GG_INDEX_MASK 0x3FFFFF
+
+#endif

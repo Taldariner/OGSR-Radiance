@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "DetailManager.h"
+#include "DetailManager_GPU.h"
 
 //--------------------------------------------------- Decompression
 constexpr int magic4x4[4][4] = {{0, 14, 3, 13}, {11, 5, 8, 6}, {12, 2, 15, 1}, {7, 9, 4, 10}};
@@ -67,6 +68,8 @@ CDetailManager::CDetailManager()
 
 CDetailManager::~CDetailManager()
 {
+    xr_delete(m_gpu);
+
     if (dtFS)
     {
         FS.r_close(dtFS);
@@ -208,20 +211,18 @@ void CDetailManager::Load()
 
     // Make dither matrix
     bwdithermap(2, dither);
+
+    m_gpu = xr_new<DetailGPU>(*this);
+    if (!m_gpu->ok())
+        xr_delete(m_gpu);
 }
 
 void CDetailManager::Unload()
 {
-    {
-        check_lock.lock();
+    WaitCalculation();
 
-        if (awaiter.valid())
-            awaiter.wait();
-
-        async_started = false;
-
-        check_lock.unlock();
-    }
+    xr_delete(m_gpu);
+    m_gpu_active = false;
 
     for (auto& object : objects)
         object.Unload();
@@ -449,16 +450,7 @@ void CDetailManager::Render(CBackend& cmd_list, const bool shadows, light* L)
 
     ZoneScoped;
 
-    {
-        check_lock.lock();
-
-        if (awaiter.valid())
-            awaiter.wait();
-
-        async_started = false;
-
-        check_lock.unlock();
-    }
+    WaitCalculation();
 
     if (!shadows)
         Device.Statistic->RenderDUMP_DT_Render.Begin();
@@ -471,13 +463,39 @@ void CDetailManager::Render(CBackend& cmd_list, const bool shadows, light* L)
     {
         // Tracy builds (r_tracy_gpu_zones 1): GPU time of the grass per pass
         GPU_ZONE_STR(cmd_list, gpu_zone_grass, shadows ? (L ? "GRASS_LIGHT" : "GRASS_SUN") : "GRASS_MAIN");
-        hw_Render(cmd_list, shadows, L);
+        if (m_gpu_active)
+            m_gpu->Render(cmd_list, shadows, L);
+        else
+            hw_Render(cmd_list, shadows, L);
     }
 
     cmd_list.set_CullMode(CULL_CCW);
 
     if (!shadows)
         Device.Statistic->RenderDUMP_DT_Render.End();
+}
+
+void CDetailManager::WaitCalculation()
+{
+    check_lock.lock();
+
+    if (awaiter.valid())
+        awaiter.wait();
+
+    async_started = false;
+
+    check_lock.unlock();
+}
+
+void CDetailManager::PrepareGPU(CBackend& cmd_list)
+{
+    if (!dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
+        return;
+
+    WaitCalculation();
+
+    if (m_gpu_active)
+        m_gpu->Prepare(cmd_list);
 }
 
 u32 reset_frame = 0;
@@ -509,6 +527,20 @@ void CDetailManager::MT_CALC()
         return;
 
     ZoneScoped;
+
+    // GPU grass: the CPU cache is not kept up, rebuilt when the CPU grass is back
+    const bool gpu = m_gpu && ps_r__grass_gpu;
+    if (gpu != m_gpu_active)
+    {
+        m_gpu_active = gpu;
+        if (!gpu)
+            need_init = true;
+    }
+    if (gpu)
+    {
+        m_gpu->Calc();
+        return;
+    }
 
     if (need_init)
     {

@@ -566,6 +566,8 @@ public:
     ICF void Render(D3DPRIMITIVETYPE T, u32 baseV, u32 startV, u32 countV, u32 startI, u32 PC, u32 inst_cnt = 0);
     ICF void Render(D3DPRIMITIVETYPE T, u32 startV, u32 PC);
     ICF void Render(const u32 Vcount);
+    // DrawIndexedInstancedIndirect, triangle list; args: 5 uints at the offset
+    ICF void RenderIndirect(ID3D11Buffer* args, u32 offset);
 
     ICF void submit()
     {
@@ -602,6 +604,20 @@ public:
     {
         VERIFY(slot < std::size(cs_uavs));
         cs_uavs[slot] = rt->get_UAV(mip);
+        cs_uav_count = _max(cs_uav_count, slot + 1);
+    }
+
+    // Buffers (the GPU grass)
+    ICF void set_CS_SRV(const u32 slot, ID3D11ShaderResourceView* srv)
+    {
+        SRVSManager.SetCSResource(slot, srv);
+        cs_srv_count = _max(cs_srv_count, slot + 1);
+    }
+
+    ICF void set_CS_UAV(const u32 slot, ID3D11UnorderedAccessView* uav)
+    {
+        VERIFY(slot < std::size(cs_uavs));
+        cs_uavs[slot] = uav;
         cs_uav_count = _max(cs_uav_count, slot + 1);
     }
 

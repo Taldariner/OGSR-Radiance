@@ -354,6 +354,10 @@ void CRender::Render()
       // Before every pass that bends grass or bushes: the shadow passes on deferred contexts run after this one (render_PLAN_bend_map.md 2.3)
     Target->phase_benders_map(cmd_list);
 
+    // GPU grass: generation and culling, before every grass pass of the frame
+    if (Details)
+        Details->PrepareGPU(cmd_list);
+
     Target->phase_scene_prepare();
 
     {
