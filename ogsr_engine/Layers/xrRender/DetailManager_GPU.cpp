@@ -86,6 +86,10 @@ bool slot_empty(const DetailSlot& S)
     return S.id0 == DetailSlot::ID_Empty && S.id1 == DetailSlot::ID_Empty && S.id2 == DetailSlot::ID_Empty && S.id3 == DetailSlot::ID_Empty;
 }
 
+// A slot of grass next to an empty one: 4 sides first, then the corners
+constexpr int hole_dx[8]{1, -1, 0, 0, 1, -1, 1, -1}, hole_dz[8]{0, 0, 1, -1, 1, 1, -1, -1};
+constexpr u32 hole_min_neighbours = 5; // of 8 with grass: a hole in a field, not the edge of a road or of a building
+
 bool shader_exists(LPCSTR file)
 {
     string_path name;
@@ -125,6 +129,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     m_cs_gen = DEV->_CreateCS("grass_gpu_gen");
     m_cs_cull = DEV->_CreateCS("grass_gpu_cull");
 
+    FillHoles();
     LoadClusters();
     CreateCover();
     m_gen_fill = ps_r__grass_gpu_fill;
@@ -271,6 +276,49 @@ bool DetailGPU::EnsurePages(const u32 pairs)
     return true;
 }
 
+// The level's grass with no single-slot holes (an empty 2 x 2 m slot amid grass): the grass of a neighbour, its height range covering the
+// neighbours' (the ground of the hole is found by the generation's ray between them)
+void DetailGPU::FillHoles()
+{
+    const DetailHeader& H = m_dm.dtH;
+    const DetailSlot* level = m_dm.dtSlots;
+    m_slots.assign(level, level + size_t(H.size_x) * H.size_z);
+
+    u32 filled{};
+    for (u32 z = 1; z + 1 < H.size_z; ++z)
+    {
+        for (u32 x = 1; x + 1 < H.size_x; ++x)
+        {
+            if (!slot_empty(level[z * H.size_x + x]))
+                continue;
+
+            u32 neighbours{};
+            const DetailSlot* from{};
+            float y_lo = flt_max, y_hi = -flt_max;
+            for (u32 n = 0; n < 8; ++n)
+            {
+                DetailSlot S = level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                if (slot_empty(S))
+                    continue;
+                ++neighbours;
+                if (!from)
+                    from = &level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                y_lo = std::min(y_lo, S.r_ybase());
+                y_hi = std::max(y_hi, S.r_ybase() + S.r_yheight());
+            }
+            if (neighbours < hole_min_neighbours)
+                continue;
+
+            DetailSlot& D = m_slots[z * H.size_x + x];
+            D = *from;
+            D.y_base = u32(std::clamp(std::floor((y_lo + 200.f) / 0.2f), 0.f, 4095.f));
+            D.y_height = u32(std::clamp(std::ceil((y_hi - D.r_ybase()) / 0.1f), 0.f, 255.f));
+            ++filled;
+        }
+    }
+    Msg("* [%s] grass: [%u] holes of one slot filled", __FUNCTION__, filled);
+}
+
 void DetailGPU::LoadClusters()
 {
     const DetailHeader& H = m_dm.dtH;
@@ -301,7 +349,7 @@ void DetailGPU::LoadClusters()
                     if (db_x >= H.size_x || db_z >= H.size_z)
                         continue;
 
-                    DetailSlot& S = m_dm.dtSlots[db_z * H.size_x + db_x];
+                    DetailSlot& S = m_slots[db_z * H.size_x + db_x];
                     if (slot_empty(S))
                         continue;
 
@@ -381,7 +429,7 @@ void DetailGPU::CreateCover()
     bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
     bd.StructureByteStride = sizeof(DetailSlot);
     D3D11_SUBRESOURCE_DATA data{};
-    data.pSysMem = m_dm.dtSlots;
+    data.pSysMem = m_slots.data();
     if (SUCCEEDED(HW.pDevice->CreateBuffer(&bd, &data, &m_level_slots)))
         m_level_slots_srv = create_srv(m_level_slots, H.size_x * H.size_z);
 
@@ -691,7 +739,7 @@ bool DetailGPU::BuildGround(const u32 cluster_id)
             SlotIn& in = g.slots[z * cluster_side + x];
             const u32 db_x = cx * cluster_side + x, db_z = cz * cluster_side + z;
             if (db_x < H.size_x && db_z < H.size_z)
-                in.raw = m_dm.dtSlots[db_z * H.size_x + db_x];
+                in.raw = m_slots[db_z * H.size_x + db_x];
             else
                 for (u32 i = 0; i < dm_obj_in_slot; ++i)
                     in.raw.w_id(i, DetailSlot::ID_Empty);

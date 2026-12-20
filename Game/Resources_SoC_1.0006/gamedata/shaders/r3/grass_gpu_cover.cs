@@ -1,6 +1,8 @@
 // GPU grass (grass_gpu.h), the grass cover of the terrain ($user$grass_cover, grass_cover.h): a texel per detail slot of the level, the
 // colour of its grass (its detail models by their density) and how much of the ground the grass covers. At load, and when the fill changes.
 
+#include "grass_gpu.h"
+
 cbuffer grass_gpu_cover
 {
     float4 gg_cover_size; // slots in x, in z, fill exponent (r__grass_gpu_fill, as grass_gpu_gen.cs), -
@@ -30,7 +32,7 @@ void main(uint3 id : SV_DispatchThreadID)
             continue;
 
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
-        const float density = 1.0 - pow(1.0 - dot(a, 0.25), gg_cover_size.z);
+        const float density = gg_fill(dot(a, 0.25), gg_cover_size.z);
         const float4 c = gg_colors[ids[i]];
 
         rgb += c.rgb * density * c.a;

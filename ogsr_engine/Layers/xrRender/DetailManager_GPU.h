@@ -117,6 +117,9 @@ private:
     bool m_ok{};
     bool m_pool_full_logged{};
 
+    // The slots of level.details with their small holes filled (FillHoles): read by the generation and the cover instead of the level's
+    xr_vector<DetailSlot> m_slots;
+
     // Level grid of clusters, of blocks
     u32 m_cx{}, m_cz{};
     xr_vector<Cluster> m_clusters;
@@ -210,6 +213,7 @@ private:
     ref_cs m_cs_color, m_cs_cover;
     bool m_cover_dirty{true}, m_cover_ready{};
 
+    void FillHoles();
     void LoadClusters();
     void CreateCover();
     void BuildCover(CBackend& cmd_list);
