@@ -2,6 +2,7 @@
 
 #include "xrRender_console.h"
 #include "dxRenderDeviceRender.h"
+#include "DetailManager_Timing.h"
 #include <..\NVIDIA_DLSS\DLSS\include\nvsdk_ngx.h>
 
 u32 r2_SmapCascade0Size{2048}, /*r2_SmapCascade1Size{1536},*/ r2_SmapCascade2Size{1024};
@@ -761,6 +762,7 @@ void xrRender_initconsole()
 
     CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 70, 300);
     CMD4(CCC_detail_reset, "r__detail_density", &ps_current_detail_density, 0.2f, 0.9f);
+    CMD4(CCC_Integer, "r__grass_timing", &detail_timing::enabled, 0, 1);
     CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.7f, 2.0f);
 
 

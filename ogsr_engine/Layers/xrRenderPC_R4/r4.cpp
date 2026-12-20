@@ -7,6 +7,7 @@
 #include "../xrRender/SkeletonCustom.h"
 #include "../xrRender/LightTrack.h"
 #include "../xrRender/dxRenderDeviceRender.h"
+#include "../xrRender/DetailManager_Timing.h"
 #include "../xrRender/dxWallMarkArray.h"
 #include "../xrRender/dxUIShader.h"
 #include "../xrRender/ParticleGroup.h"
@@ -216,6 +217,8 @@ void CRender::reset_end()
 void CRender::OnFrame()
 {
     ZoneScoped;
+
+    detail_timing::frame_begin();
 
     if (Details)
     {
