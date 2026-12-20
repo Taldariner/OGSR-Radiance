@@ -20,6 +20,7 @@ constexpr float radius_fade = 0.2f; // fraction of the radius over which the den
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
 constexpr float widen_max = 2.5f; // the far blades widen as d / r__grass_gpu_near, up to this, for the ranks they stand for
 constexpr float gen_budget = 0.001f, gen_budget_precache = 0.008f; // s per frame for the generation jobs
+constexpr u32 hom_min_pages = 4; // HOM per cluster from this many pages; a far cluster (fewer) is culled by its block, the GPU culls its blades
 
 ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name)
 {
@@ -388,7 +389,7 @@ bool DetailGPU::AddJob(const u32 cluster_id, Resident& r, const u32 pages_to)
 {
     if (m_free_pages.empty())
     {
-        if (!m_pool_full_logged)
+        if (m_pool_pages >= m_pool_limit && !m_pool_full_logged)
         {
             m_pool_full_logged = true;
             Msg("! [%s] the grass pool is full ([%u] blades): far grass is thinner", __FUNCTION__, m_pool_pages * page_blades);
@@ -526,13 +527,17 @@ void DetailGPU::Calc()
     m_shadow_radius = std::min(ShadowRadius(), R);
 
     if ((Device.dwFrame & 7) == 0 || m_free_pages.size() < cluster_pages)
+    {
+        ZoneScopedN("DetailGPU::Calc trim");
         TrimResidents(R);
+    }
 
     // Clusters in the radius, block by block: the ones to cull for the view (frustum, HOM; nearest first) and for the sun shadows (around
     // the camera), the ones short of ranks (to generate, seen or not: no pop-in when the camera turns; out of sight checked every 4th frame)
     m_visible.clear();
     m_wanted.clear();
     {
+        ZoneScopedN("DetailGPU::Calc clusters");
         const DetailHeader& H = m_dm.dtH;
         constexpr u32 block_slots = cluster_side * block_side;
         const auto block_of = [&](const float w, const int offs, const u32 count) {
@@ -573,14 +578,15 @@ void DetailGPU::Calc()
                         if (d >= R)
                             continue;
 
-                        if (check_wanted && PagesNeeded(d) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                        const u32 need = PagesNeeded(d);
+                        if (check_wanted && need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                             m_wanted.emplace_back(d, id);
 
                         u32 lists{};
                         if (in_view)
                         {
                             u32 mask = block_mask;
-                            if (view.testAABB(&C.vis.box.min.x, mask) != fcvNone && RImplementation.HOM.visible(C.vis))
+                            if (view.testAABB(&C.vis.box.min.x, mask) != fcvNone && (need < hom_min_pages || RImplementation.HOM.visible(C.vis)))
                                 lists |= page_view;
                         }
                         if (d < m_shadow_radius)
@@ -598,6 +604,7 @@ void DetailGPU::Calc()
     // Generation of the missing ranks, nearest first, in a time budget; a bigger one while the level is precached, so it starts with its grass
     if (can_generate && !m_wanted.empty())
     {
+        ZoneScopedN("DetailGPU::Calc generate");
         const u32 count = std::min(max_gen_jobs, u32(m_wanted.size()));
         std::partial_sort(m_wanted.begin(), m_wanted.begin() + count, m_wanted.end());
 
