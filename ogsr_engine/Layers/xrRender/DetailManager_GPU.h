@@ -148,6 +148,12 @@ private:
     float m_scale{1.f};
     float m_scale_target{1.f};
     xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled
+    // Threshold over [0, radius] (Calc: no pow per cluster), built again when its settings change
+    static constexpr u32 lut_size = 4096;
+    float m_lut[lut_size + 1]{};
+    float m_lut_inv{}; // entries per m
+    Fvector4 m_lut_key{};
+
     xr_vector<std::pair<float, u32>> m_steal; // StealPages: the residents, farthest first (built once per Calc)
 
     // The generation settings of the blades in the pool: all the grass is generated again when they change
@@ -212,7 +218,8 @@ private:
     bool EnsureList(u32 size);
     bool EnsurePages(u32 pairs);
 
-    float Threshold(float dist, bool scaled = true) const; // fraction of the ranks drawn at a distance
+    float Threshold(float dist, bool scaled = true) const; // fraction of the ranks drawn at a distance (m_lut)
+    void UpdateLut();
     void FitPool(float R); // m_scale_target: the density scale that fits the radius into the pool
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer

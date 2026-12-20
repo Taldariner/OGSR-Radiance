@@ -20,6 +20,7 @@ constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; grows by a half w
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
+constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
 constexpr u32 hom_min_pages = 4; // HOM per cluster from this many pages; a far cluster (fewer) is culled by its block, the GPU culls its blades
@@ -469,14 +470,36 @@ void DetailGPU::BuildCover(CBackend& cmd_list)
     m_cover_ready = true;
 }
 
-float DetailGPU::Threshold(const float dist, const bool scaled) const
+// The curve of grass_gpu_cull.cs, tabulated
+void DetailGPU::UpdateLut()
 {
     const float density = ps_current_detail_density;
-    const float near_fraction = std::min(1.f, 1.f / (256.f * density * density)); // a blade per density^2 m2, 256 cells per m2
     const float D0 = ps_r__grass_gpu_near;
     const float R = float(ps_r__detail_radius);
-    const float t = near_fraction * std::pow(std::min(1.f, D0 / std::max(dist, 0.0001f)), ps_r__grass_gpu_falloff);
-    return t * std::clamp((R - dist) / (radius_fade * R), 0.f, 1.f) * (scaled ? m_scale : 1.f);
+    const float falloff = ps_r__grass_gpu_falloff;
+    const Fvector4 key{density, D0, R, falloff};
+    if (m_lut_inv > 0.f && m_lut_key.similar(key, 1e-6f))
+        return;
+    m_lut_key = key;
+
+    const float near_fraction = std::min(1.f, 1.f / (256.f * density * density)); // a blade per density^2 m2, 256 cells per m2
+    m_lut_inv = float(lut_size) / R;
+    for (u32 i = 0; i <= lut_size; ++i)
+    {
+        const float dist = float(i) / m_lut_inv;
+        const float t = near_fraction * std::pow(std::min(1.f, D0 / std::max(dist, 0.0001f)), falloff);
+        m_lut[i] = t * std::clamp((R - dist) / (radius_fade * R), 0.f, 1.f);
+    }
+}
+
+float DetailGPU::Threshold(const float dist, const bool scaled) const
+{
+    const float x = dist * m_lut_inv;
+    if (!(x < float(lut_size)))
+        return 0.f;
+    const u32 i = u32(x);
+    const float t = m_lut[i] + (m_lut[i + 1] - m_lut[i]) * (x - float(i));
+    return scaled ? t * m_scale : t;
 }
 
 // The pages of all the clusters with grass in the radius (as they are generated: gen_ahead closer) against the pool: the scale of the
@@ -810,6 +833,7 @@ void DetailGPU::Calc()
 
     const float R = float(ps_r__detail_radius);
     m_shadow_radius = std::min(ShadowRadius(), R);
+    UpdateLut();
 
     if ((Device.dwFrame & 15) == 0 || m_fit_t.empty())
         FitPool(R);
@@ -819,7 +843,8 @@ void DetailGPU::Calc()
         m_scale = m_scale_target;
     TracyPlot("grass density scale", m_scale);
 
-    if ((Device.dwFrame & 7) == 0 || m_free_pages.size() < cluster_pages)
+    // Every 8th frame; every 4th while the pool is short of pages
+    if ((Device.dwFrame & 7) == 0 || (m_free_pages.size() < cluster_pages && (Device.dwFrame & 3) == 0))
     {
         ZoneScopedN("DetailGPU::Calc trim");
         TrimResidents(R);
@@ -853,7 +878,9 @@ void DetailGPU::Calc()
                 u32 block_mask = view.getMask();
                 const bool in_view = view.testAABB(&B.vis.box.min.x, block_mask) != fcvNone && RImplementation.HOM.visible(B.vis);
                 const bool in_shadow = db < m_shadow_radius;
-                const bool check_wanted = in_view || in_shadow || ((u32(bx + bz) + Device.dwFrame) & 3) == 0;
+                // Out of sight: every 4th frame, far blocks every 16th (their need changes slowly), spread over the frames
+                const u32 period_mask = db < far_check ? 3 : 15;
+                const bool check_wanted = in_view || in_shadow || ((u32(bx + bz * 5) + Device.dwFrame) & period_mask) == 0;
                 if (!in_view && !in_shadow && !check_wanted)
                     continue;
 
