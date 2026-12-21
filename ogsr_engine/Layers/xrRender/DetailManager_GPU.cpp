@@ -736,7 +736,7 @@ void DetailGPU::TrimResidents(const float R)
     if (m_trim_cursor >= m_residents.size())
     {
         const Fvector key{m_near, m_near_fraction, m_radius};
-        if (!pressed && m_trim_key.similar(key, 0.f) && m_eye.distance_to_sqr(m_trim_eye) < _sqr(cluster_size / 4))
+        if (!pressed && m_trim_key == key && m_eye.distance_to_sqr(m_trim_eye) < _sqr(cluster_size / 4))
             return;
         m_trim_cursor = 0;
         m_trim_eye = m_eye;
