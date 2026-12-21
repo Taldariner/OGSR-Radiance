@@ -13,6 +13,171 @@ extern float ps_current_detail_scale;
 
 Fvector4 g_grass_cover[2]{}; // grass_cover.h: uv of the world xz, parameters (Blender_Recorder_StandartBinding.cpp)
 
+// PROBE (not for merge): GPU time of the culling and the view passes (timestamps), CPU time of Calc, the drawn blades and triangles;
+// one log line per 60 frames. Independent of the load of the PC: the CPU in cycles of the thread itself (not while preempted), the times
+// as the minimum and the median of the frames, the CPU share of the other processes logged
+#include <intrin.h>
+namespace grass_probe
+{
+constexpr u32 N = 4;
+ID3D11Query *disjoint[N]{}, *stamps[N][5]{};
+ID3D11Buffer* args[N]{};
+ID3D11Query *pstats[N][2]{}, *occl[N][2]{};
+double ia[2]{}, vsi[2]{}, cin[2]{}, cpr[2]{}, psi[2]{}, occ[2]{};
+bool used[N]{}, counted[N]{};
+u32 frame{}, frames{}, types{1};
+double vb{}, vt{}, cb{}, ct{}, sb{}, st{};
+double fit{}, trim{}, loop{}, sort{}, calc_last{}; // thread cycles
+xr_vector<double> cull, view, depth, calc; // per frame: ms, calc in thread cycles
+CTimer frame_timer, window_timer;
+u64 window_tsc{}, sys_busy0{}, sys_all0{}, own0{};
+double tsc_ms{3e6}; // TSC ticks per ms, measured per window
+
+u64 thread_cycles()
+{
+    ULONG64 c{};
+    QueryThreadCycleTime(GetCurrentThread(), &c);
+    return c;
+}
+
+struct Scope
+{
+    double& acc;
+    u64 c0;
+    Scope(double& a) : acc(a), c0(thread_cycles()) {}
+    ~Scope() { acc += double(thread_cycles() - c0); }
+};
+
+u64 ft(const FILETIME& f) { return (u64(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
+
+// The CPU busy time of the system and of this process, 100 ns
+void cpu_times(u64& busy, u64& all, u64& own)
+{
+    FILETIME idle, kernel, user, c, e, pk, pu;
+    GetSystemTimes(&idle, &kernel, &user);
+    GetProcessTimes(GetCurrentProcess(), &c, &e, &pk, &pu);
+    all = ft(kernel) + ft(user);
+    busy = all - ft(idle);
+    own = ft(pk) + ft(pu);
+}
+
+double low(xr_vector<double>& v) { return *std::min_element(v.begin(), v.end()); }
+double med(xr_vector<double>& v)
+{
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+
+void stamp(ID3D11DeviceContext* c, const u32 k) { c->End(stamps[frame % N][k]); }
+
+void begin(ID3D11DeviceContext* c)
+{
+    if (!disjoint[0])
+    {
+        D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        D3D11_QUERY_DESC t{D3D11_QUERY_TIMESTAMP, 0};
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth = DetailGPU::max_lists * DetailGPU::args_stride;
+        d.Usage = D3D11_USAGE_STAGING;
+        d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (u32 i = 0; i < N; ++i)
+        {
+            HW.pDevice->CreateQuery(&q, &disjoint[i]);
+            for (auto& s : stamps[i])
+                HW.pDevice->CreateQuery(&t, &s);
+            HW.pDevice->CreateBuffer(&d, nullptr, &args[i]);
+            D3D11_QUERY_DESC ps{D3D11_QUERY_PIPELINE_STATISTICS, 0}, oc{D3D11_QUERY_OCCLUSION, 0};
+            for (u32 p = 0; p < 1; ++p)
+            {
+                HW.pDevice->CreateQuery(&ps, &pstats[i][p]);
+                HW.pDevice->CreateQuery(&oc, &occl[i][p]);
+            }
+        }
+    }
+    const double dt = frame_timer.GetElapsed_sec() * 1000.0;
+    frame_timer.Start();
+    if (dt > 25.0 && frame > N)
+        Msg("* [grass probe] long frame %.1f ms, its calc %.3f ms", dt, calc_last / tsc_ms);
+    const u32 f = frame % N;
+    if (used[f])
+    {
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
+        u64 ts[5]{};
+        bool ok = c->GetData(disjoint[f], &dj, sizeof dj, 0) == S_OK && !dj.Disjoint;
+        for (u32 k = 0; ok && k < 5; ++k)
+            ok = c->GetData(stamps[f][k], &ts[k], sizeof ts[k], 0) == S_OK;
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS qs[2]{};
+        u64 qo[2]{};
+        for (u32 p = 0; ok && p < 1; ++p)
+            ok = c->GetData(pstats[f][p], &qs[p], sizeof qs[p], 0) == S_OK && c->GetData(occl[f][p], &qo[p], sizeof qo[p], 0) == S_OK;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
+        {
+            const u32* a = static_cast<const u32*>(m.pData);
+            constexpr u32 T = DetailGPU::max_types;
+            for (u32 l = 0; l < DetailGPU::list_groups * types; ++l)
+            {
+                const double n = a[l * 5 + 1], tris = n * a[l * 5] / 3;
+                if (l / types == DetailGPU::shadow_lists)
+                    sb += n, st += tris;
+                else if (l / types == DetailGPU::card_lists)
+                    cb += n, ct += tris;
+                else
+                    vb += n, vt += tris;
+            }
+            c->Unmap(args[f], 0);
+        }
+        if (ok)
+        {
+            const double k = 1000.0 / double(dj.Frequency);
+            cull.push_back(double(ts[1] - ts[0]) * k);
+            view.push_back(double(ts[3] - ts[2]) * k);
+            depth.push_back(double(ts[4] - ts[2]) * k);
+            for (u32 p = 0; p < 1; ++p)
+            {
+                ia[p] += double(qs[p].IAVertices);
+                vsi[p] += double(qs[p].VSInvocations);
+                cin[p] += double(qs[p].CInvocations);
+                cpr[p] += double(qs[p].CPrimitives);
+                psi[p] += double(qs[p].PSInvocations);
+                occ[p] += double(qo[p]);
+            }
+            if (++frames == 60 && !calc.empty())
+            {
+                u64 busy, all, own;
+                cpu_times(busy, all, own);
+                const double others = sys_all0 && all > sys_all0 ? 100.0 * double((busy - sys_busy0) - (own - own0)) / double(all - sys_all0) : 0.0;
+                sys_busy0 = busy, sys_all0 = all, own0 = own;
+                const u64 tsc = __rdtsc();
+                const double wall = window_timer.GetElapsed_sec() * 1000.0;
+                if (window_tsc && wall > 0)
+                    tsc_ms = double(tsc - window_tsc) / wall;
+                window_tsc = tsc;
+                window_timer.Start();
+                const double c_max = *std::max_element(calc.begin(), calc.end()), n = double(calc.size());
+                Msg("* [grass probe] gpu cull min %.3f med %.3f view min %.3f med %.3f depth min %.3f med %.3f ms | cpu calc min %.3f med %.3f max %.3f fit %.3f trim %.3f loop %.3f sort %.3f ms | view blades %.0f tris %.0f | cards %.0f tris %.0f | shadow blades %.0f tris %.0f | others cpu %.1f",
+                    low(cull), med(cull), low(view), med(view), low(depth), med(depth), low(calc) / tsc_ms, med(calc) / tsc_ms, c_max / tsc_ms,
+                    fit / n / tsc_ms, trim / n / tsc_ms, loop / n / tsc_ms, sort / n / tsc_ms, vb / frames, vt / frames, cb / frames, ct / frames,
+                    sb / frames, st / frames, others);
+                for (u32 p = 0; p < 1; ++p)
+                {
+                    Msg("* [grass stats] pass %u ia verts %.0f vs inv %.0f clip in %.0f prims out %.0f ps inv %.0f samples passed %.0f", p, ia[p] / frames,
+                        vsi[p] / frames, cin[p] / frames, cpr[p] / frames, psi[p] / frames, occ[p] / frames);
+                    ia[p] = vsi[p] = cin[p] = cpr[p] = psi[p] = occ[p] = 0;
+                }
+                frames = 0;
+                cull.clear(), view.clear(), depth.clear(), calc.clear();
+                fit = trim = loop = sort = vb = vt = cb = ct = sb = st = 0;
+            }
+        }
+    }
+    used[f] = true;
+    counted[f] = false;
+    c->Begin(disjoint[f]);
+    stamp(c, 0);
+}
+} // namespace grass_probe
+
 namespace
 {
 constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above the grass VS textures
@@ -981,6 +1146,15 @@ bool DetailGPU::AddJob(const Ground& g, Resident& r, const u32 pages_to)
 void DetailGPU::Calc()
 {
     ZoneScoped;
+    struct ProbeCalc
+    {
+        u64 c0 = grass_probe::thread_cycles();
+        ~ProbeCalc()
+        {
+            grass_probe::calc_last = double(grass_probe::thread_cycles() - c0);
+            grass_probe::calc.push_back(grass_probe::calc_last);
+        }
+    } probe_calc;
 
     m_vis_pages.clear();
     std::fill_n(m_type_count, m_lists, 0);
@@ -1015,7 +1189,10 @@ void DetailGPU::Calc()
         m_card_d2[t] = object.number_indices > 6 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
     }
 
-    FitPool(R);
+    {
+        grass_probe::Scope probe_fit{grass_probe::fit};
+        FitPool(R);
+    }
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping
     m_scale += (m_scale_target - m_scale) * 0.1f;
     if (std::abs(m_scale_target - m_scale) < 0.002f)
@@ -1024,6 +1201,7 @@ void DetailGPU::Calc()
 
     {
         ZoneScopedN("DetailGPU::Calc trim");
+        grass_probe::Scope probe_trim{grass_probe::trim};
         TrimResidents(R);
     }
 
@@ -1034,6 +1212,7 @@ void DetailGPU::Calc()
     m_wanted.clear();
     {
         ZoneScopedN("DetailGPU::Calc clusters");
+        grass_probe::Scope probe_loop{grass_probe::loop};
         const DetailHeader& H = m_dm.dtH;
         constexpr u32 block_slots = cluster_side * block_side;
         const auto block_of = [&](const float w, const int offs, const u32 count) {
@@ -1092,6 +1271,7 @@ void DetailGPU::Calc()
             }
         }
 
+        grass_probe::Scope probe_sort{grass_probe::sort};
         // Nearest first, to 2 m (finer order does not matter): a counting sort
         constexpr float bucket = 2.f;
         m_bucket_first.assign(u32(R / bucket) + 2, 0);
@@ -1309,6 +1489,13 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     GPU_ZONE_STR(cmd_list, gpu_zone_grass_cull, "GRASS_CULL");
 
     auto* context = HW.get_context(cmd_list.context_id);
+    grass_probe::types = u32(m_dm.objects.size());
+    grass_probe::begin(context);
+    struct ProbeCullEnd
+    {
+        ID3D11DeviceContext* c;
+        ~ProbeCullEnd() { grass_probe::stamp(c, 1); }
+    } probe_cull_end{context};
 
     context->CopyResource(m_args, m_args_empty);
 
@@ -1400,6 +1587,8 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_CS_UAV(0, m_list_uav);
     cmd_list.set_CS_UAV(1, m_args_uav);
     cmd_list.Dispatch(pages_n, 1, 1);
+    context->CopyResource(grass_probe::args[grass_probe::frame % grass_probe::N], m_args);
+    grass_probe::counted[grass_probe::frame % grass_probe::N] = true;
 }
 
 void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
@@ -1413,6 +1602,15 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     Fvector4 light_sphere{};
     if (L)
         light_sphere.set(L->position.x, L->position.y, L->position.z, _sqr(L->range) * 1.05f);
+
+    auto* probe_ctx = HW.get_context(cmd_list.context_id);
+    const bool probe_on = !shadows && grass_probe::used[grass_probe::frame % grass_probe::N];
+    if (probe_on)
+    {
+        grass_probe::stamp(probe_ctx, 2);
+        probe_ctx->Begin(grass_probe::pstats[grass_probe::frame % grass_probe::N][0]);
+        probe_ctx->Begin(grass_probe::occl[grass_probe::frame % grass_probe::N][0]);
+    }
 
     // The view: the G-buffer by the alpha test, one pass (a depth pass first costs a second pass of the geometry and of the same pixels,
     // more than the shading it spares); the shadows: the depth only
@@ -1451,4 +1649,14 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     // Unbound with the next draw: the pool and the list are written by the next frame's compute
     cmd_list.SRVSManager.SetVSResource(vs_pool_slot, nullptr);
     cmd_list.SRVSManager.SetVSResource(vs_list_slot, nullptr);
+
+    if (probe_on)
+    {
+        probe_ctx->End(grass_probe::pstats[grass_probe::frame % grass_probe::N][0]);
+        probe_ctx->End(grass_probe::occl[grass_probe::frame % grass_probe::N][0]);
+        grass_probe::stamp(probe_ctx, 4);
+        grass_probe::stamp(probe_ctx, 3);
+        probe_ctx->End(grass_probe::disjoint[grass_probe::frame % grass_probe::N]);
+        ++grass_probe::frame;
+    }
 }
