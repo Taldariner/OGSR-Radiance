@@ -15,9 +15,8 @@ uniform float4 grass_cover_params;
 cbuffer grass_gpu_draw
 {
     float4 gg_draw; // list base, list capacity, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_draw_misc; // flags (1: no waving, 2: cards, the far blades as one quad facing the camera), 1 / r__grass_gpu_near, widening limit
-                         // (r__grass_gpu_widen), falloff / 2
-    float4 gg_draw_eye; // the camera of the cull, widening of the density scale (fewer blades when the pool is short: 1 / sqrt(scale))
+    float4 gg_draw_misc; // flags (1: no waving, 2: cards, the far blades as one quad facing the camera), 1 / the near distance, -, -
+    float4 gg_draw_eye; // the camera of the cull, -
     float4 gg_light; // shadow of a light: its position, squared range (w <= 0: no light)
 }
 
@@ -80,10 +79,9 @@ v2p_grass_gpu main(v_grass_gpu v)
         X = c * T0 - s * B0;
         Z = s * T0 + c * B0;
     }
-    // Beyond r__grass_gpu_near a blade stands for (d / near)^falloff cells: wider by its square root (up to the limit), the cover does
-    // not fade with the thinning
+    // Beyond the near distance a blade stands for (d / near)^2 cells: wider as d / near (GG_WIDEN), the cover does not fade with the thinning
     const float d = length(to_eye);
-    const float widen = clamp(pow(max(d * gg_draw_misc.y, 1.0), gg_draw_misc.w), 1.0, gg_draw_misc.z) * max(gg_draw_eye.w, 1.0);
+    const float widen = clamp(d * gg_draw_misc.y, 1.0, GG_WIDEN);
     const float3 I = X * (scale * widen);
     const float3 K = Z * (scale * widen);
     const float3 Js = J * scale;
@@ -104,7 +102,7 @@ v2p_grass_gpu main(v_grass_gpu v)
     O.hpos_curr = g.hpos_curr;
     O.hpos_old = g.hpos_old;
 
-    // As the terrain: from r__grass_gpu_near the colour of the cover ramps in (r__grass_gpu_tint)
+    // As the terrain: from the near distance (DetailGPU) the colour of the cover ramps in (r__grass_gpu_tint)
     O.cover = 0;
     if (grass_cover_params.x > 0)
     {

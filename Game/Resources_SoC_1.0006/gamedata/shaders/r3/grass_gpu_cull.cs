@@ -16,10 +16,10 @@ cbuffer grass_gpu_cull
 {
     float4 gg_eye; // camera position, detail models
     float4 gg_planes[6]; // view frustum: outside where dot(n, p) + d > r
-    float4 gg_thin; // rank fraction drawn near, D0^2, radius, 1 / fade width at the radius
-    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), falloff / 2 (r__grass_gpu_falloff), 1 / r__grass_gpu_near
+    float4 gg_thin; // rank fraction drawn near, the near distance^2 (DetailGPU::Threshold), radius, 1 / fade width at the radius
+    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), 1 / the near distance, -
     float4x4 gg_vp; // the view-projection of the frame
-    float4 gg_occ; // tiles in x, in y; the widening of deffer_grass_gpu.vs: its limit (r__grass_gpu_widen), of the density scale
+    float4 gg_occ; // tiles in x, in y, -, -
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
@@ -36,10 +36,10 @@ Texture2D<float> gg_tiles : register(t2); // grass_gpu_tiles.cs
 RWStructuredBuffer<uint> gg_list : register(u0);
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per list, 5 uints
 
-// The rank fraction at a distance without the near cap: (D0 / d)^falloff
+// The rank fraction at a distance without the near cap: (near / d)^2
 float gg_threshold(const float d2, const float d)
 {
-    return gg_thin.x * pow(gg_thin.y / max(d2, 0.0001), gg_cull_misc.z) * saturate((gg_thin.z - d) * gg_thin.w);
+    return gg_thin.x * gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - d) * gg_thin.w);
 }
 
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
@@ -96,7 +96,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
 
         // Hidden: the nearest point of the blade, as wide as the VS draws it, behind the farthest depth of every tile it covers (a blade over
         // more than 4 x 4 tiles is near: not tested)
-        const float r_drawn = radius * clamp(pow(max(d * gg_cull_misc.w, 1.0), gg_cull_misc.z), 1.0, gg_occ.z) * gg_occ.w;
+        const float r_drawn = radius * clamp(d * gg_cull_misc.z, 1.0, GG_WIDEN);
         const float4 clip = mul(gg_vp, float4(c, 1));
         const float z = clip.w - r_drawn;
         if (view && z > 0)
