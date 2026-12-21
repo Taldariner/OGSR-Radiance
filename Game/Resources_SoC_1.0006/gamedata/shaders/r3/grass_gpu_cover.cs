@@ -6,6 +6,7 @@
 cbuffer grass_gpu_cover
 {
     float4 gg_cover_size; // slots in x, in z, fill gain (gg_fill), -
+    float4 gg_still; // the detail models out of the fill (gg_fill)
 }
 
 StructuredBuffer<uint4> gg_level_slots : register(t0); // DetailSlot, row by row (z, then x)
@@ -32,7 +33,7 @@ void main(uint3 id : SV_DispatchThreadID)
             continue;
 
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
-        const float density = gg_fill(dot(a, 0.25), gg_cover_size.z);
+        const float density = gg_fill(dot(a, 0.25), gg_cover_size.z, gg_still, ids[i]);
         const float4 c = gg_colors[ids[i]];
 
         rgb += c.rgb * density * c.a;

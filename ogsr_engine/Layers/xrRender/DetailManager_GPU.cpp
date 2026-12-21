@@ -130,6 +130,10 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     m_cs_gen = DEV->_CreateCS("grass_gpu_gen");
     m_cs_cull = DEV->_CreateCS("grass_gpu_cull");
 
+    for (u32 t = 0; t < m_dm.objects.size(); ++t)
+        if (m_dm.objects[t].m_Flags.is(DO_NO_WAVING))
+            m_still[t >> 4] += float(1u << (t & 15));
+
     FillHoles();
     LoadClusters();
     CreateCover();
@@ -510,6 +514,7 @@ void DetailGPU::BuildCover(CBackend& cmd_list)
     cmd_list.set_CS(m_cs_cover);
     cmd_list.set_Constants(&m_cs_cover->constants);
     cmd_list.set_c("gg_cover_size", float(H.size_x), float(H.size_z), 1.f + 4.f * m_gen_fill, 0.f);
+    cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
     cmd_list.set_CS_SRV(0, m_level_slots_srv);
     cmd_list.set_CS_SRV(1, m_colors_srv);
     cmd_list.set_CS_UAV(0, m_cover_uav);
@@ -1170,6 +1175,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
 
             cmd_list.set_c("gg_gen_origin", ox, oz, float(cx), float(cz));
             cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, 1.f + 4.f * m_gen_fill);
+            cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
             cmd_list.set_ConstantDirect(c_pages, pages, sizeof pages);
             cmd_list.set_CS_SRV(0, m_slots_in_srv);
             cmd_list.set_CS_SRV(1, m_tris_in_srv);

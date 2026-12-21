@@ -9,6 +9,7 @@ cbuffer grass_gpu_gen
 {
     float4 gg_gen_origin; // x, z of the cluster corner, the cluster x, z in the level grid
     float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), fill gain (gg_fill)
+    float4 gg_still; // the detail models out of the fill (gg_fill)
     float4 gg_gen_pages[64]; // the pool pages of the job (DetailGPU::cluster_pages), 4 per entry
 }
 
@@ -52,12 +53,15 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     blade.a = GG_TYPE_NONE;
     blade.b = 0;
 
-    // The cell of the rank (bit-reversed Morton), a point in it
+    // The cell of the rank (bit-reversed Morton), a point in its stratum: the ranks below 2^L hold one cell each of a grid of
+    // 2^(L/2) x 2^((L+1)/2) strata, so a rank of [2^(L-1), 2^L) goes anywhere in its own (no lattice at any density)
     const uint morton = reversebits(rank) >> (32 - GG_RANK_BITS);
     const uint2 cell = uint2(gg_compact_bits(morton), gg_compact_bits(morton >> 1));
+    const uint level = firstbithigh(rank) + 1; // 0 for rank 0
+    const uint2 stratum = uint2(128 >> (level >> 1), 128 >> ((level + 1) >> 1));
 
     uint seed = gg_hash(rank ^ gg_hash((uint)gg_gen_origin.z ^ gg_hash((uint)gg_gen_origin.w + 0x9E3779B9u)));
-    const float2 local = (float2(cell) + float2(gg_rand(seed), gg_rand(seed))) * GG_CELL;
+    const float2 local = (float2(cell & ~(stratum - 1)) + float2(gg_rand(seed), gg_rand(seed)) * float2(stratum)) * GG_CELL;
 
     const uint2 sl = min((uint2)(local * 0.5), 3);
     const gg_slot_in s = gg_slots[(uint)gg_gen_job.x + sl.y * 4 + sl.x];
@@ -74,7 +78,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     for (uint i = 0; i < 4; ++i)
     {
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
-        const float density = gg_fill(lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y), gg_gen_job.w);
+        const float density = gg_fill(lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y), gg_gen_job.w, gg_still, ids[i]);
         const float r_density = gg_rand(seed), r_pick = gg_rand(seed);
         if (ids[i] != GG_TYPE_NONE && r_density < density)
         {
