@@ -77,7 +77,7 @@ void begin(ID3D11DeviceContext* c)
         D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
         D3D11_QUERY_DESC t{D3D11_QUERY_TIMESTAMP, 0};
         D3D11_BUFFER_DESC d{};
-        d.ByteWidth = DetailGPU::max_lists * DetailGPU::args_stride;
+        d.ByteWidth = DetailGPU::list_groups * types * DetailGPU::args_stride; // as m_args: CopyResource needs the same size
         d.Usage = D3D11_USAGE_STAGING;
         d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         for (u32 i = 0; i < N; ++i)
@@ -114,6 +114,14 @@ void begin(ID3D11DeviceContext* c)
         if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
         {
             const u32* a = static_cast<const u32*>(m.pData);
+            if (frames == 0)
+            {
+                char raw[1024]{};
+                int n = 0;
+                for (u32 l = 0; l < DetailGPU::list_groups * types && l < 48 && n < 900; ++l)
+                    n += std::snprintf(raw + n, sizeof raw - n, " %u:%u/%u", l, a[l * 5], a[l * 5 + 1]);
+                Msg("* [grass args] types %u:%s", types, raw);
+            }
             for (u32 l = 0; l < DetailGPU::list_groups * types; ++l)
             {
                 const double n = a[l * 5 + 1], tris = n * a[l * 5] / 3;
