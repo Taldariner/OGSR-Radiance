@@ -208,11 +208,11 @@ static class cl_times final : public R_constant_setup
 extern Fvector4 g_grass_cover[2];
 static class cl_grass_cover_uv final : public R_constant_setup
 {
-    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[0].x, g_grass_cover[0].y, g_grass_cover[0].z, g_grass_cover[0].w); }
+    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[0]); }
 } binder_grass_cover_uv;
 static class cl_grass_cover_params final : public R_constant_setup
 {
-    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[1].x, g_grass_cover[1].y, g_grass_cover[1].z, g_grass_cover[1].w); }
+    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[1]); }
 } binder_grass_cover_params;
 
 // eye-params

@@ -6,9 +6,9 @@
 // before them) into a list per detail model, drawn by DrawIndexedInstancedIndirect (deffer_grass_gpu.vs). Nothing per blade on the CPU,
 // nothing copied per frame.
 //
-// The cells of a cluster have ranks (bit-reversed Morton, grass_gpu.h): the density is the fraction of the ranks drawn, full up to
-// r__grass_gpu_near, then falling as (near / d)^2 to 0 at r__detail_radius. A cluster holds the ranks it needs at its distance
-// (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
+// The cells of a cluster have ranks (bit-reversed Morton, grass_gpu.h): the density is the fraction of the ranks drawn, r__detail_density
+// up to the near distance, then falling as (near / d)^2 to 0 at r__detail_radius (Threshold). A cluster holds the ranks it needs at its
+// distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
 // The sun shadows have their own lists: the blades around the camera up to the last cascade with grass (ssfx_grass_shadows.x), seen or
 // not, shrinking to 0 towards its edge.
@@ -170,7 +170,6 @@ private:
     Fvector m_trim_eye{}; // the camera and the density of the round (the needs of the clusters)
     Fvector m_trim_key{};
 
-
     // The generation settings of the blades in the pool: all the grass is generated again when they change
     float m_gen_fill{};
     float m_gen_slope{};
@@ -193,7 +192,6 @@ private:
     ID3D11ShaderResourceView* m_pool_srv{};
     ID3D11UnorderedAccessView* m_pool_uav{};
     ID3D11Buffer* m_pool_old{}; // the pool before it grew: copied into the new one by the next Prepare
-    u32 m_pool_old_pages{};
 
     ID3D11Buffer* m_list{};
     ID3D11ShaderResourceView* m_list_srv{};

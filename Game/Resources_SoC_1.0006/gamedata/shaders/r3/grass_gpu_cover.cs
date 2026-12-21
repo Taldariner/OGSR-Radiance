@@ -29,7 +29,7 @@ void main(uint3 id : SV_DispatchThreadID)
     [unroll]
     for (uint i = 0; i < 4; ++i)
     {
-        if (ids[i] == 63)
+        if (ids[i] == GG_TYPE_NONE)
             continue;
 
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
