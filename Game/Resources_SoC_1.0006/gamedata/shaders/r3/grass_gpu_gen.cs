@@ -8,7 +8,7 @@
 cbuffer grass_gpu_gen
 {
     float4 gg_gen_origin; // x, z of the cluster corner, the cluster x, z in the level grid
-    float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), fill exponent (r__grass_gpu_fill)
+    float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), fill gain (gg_fill)
     float4 gg_gen_pages[64]; // the pool pages of the job (DetailGPU::cluster_pages), 4 per entry
 }
 

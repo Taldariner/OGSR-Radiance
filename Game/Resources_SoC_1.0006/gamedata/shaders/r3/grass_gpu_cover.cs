@@ -5,7 +5,7 @@
 
 cbuffer grass_gpu_cover
 {
-    float4 gg_cover_size; // slots in x, in z, fill exponent (r__grass_gpu_fill, as grass_gpu_gen.cs), -
+    float4 gg_cover_size; // slots in x, in z, fill gain (gg_fill), -
 }
 
 StructuredBuffer<uint4> gg_level_slots : register(t0); // DetailSlot, row by row (z, then x)
