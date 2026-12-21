@@ -9,6 +9,12 @@
 
 #include "grass_gpu.h"
 
+// DetailGPU::view_bands: the view lists by distance, [2^b, 2^(b+1)) m (the first from 0, the last to the cards), drawn nearest first
+#define GG_BANDS 6
+#define GG_CARDS (GG_BANDS * 64)
+#define GG_SHADOW (GG_CARDS + 64)
+#define GG_LISTS (GG_SHADOW + 64)
+
 cbuffer grass_gpu_cull
 {
     float4 gg_eye; // camera position, -
@@ -20,7 +26,7 @@ cbuffer grass_gpu_cull
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_lists[192]; // per detail model the view list, then the sun shadow list, then the view list of cards: base, capacity
+    float4 gg_lists[GG_LISTS]; // base, capacity: per detail model in GG_BANDS view lists by distance, then the cards, then the sun shadows
     float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
     float4 gg_cabin[4]; // the car the actor drives (VEHICLE_CABIN): world to box, 3 rows; half sizes, w > 0: active
 }
@@ -42,8 +48,6 @@ float gg_threshold(const float d2)
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
 #define GG_SWAY_MARGIN 1.5
 
-#define GG_LISTS 192
-
 // Blades per list in the group, then one atomic per list to the instance count instead of one per blade
 groupshared uint gs_count[GG_LISTS];
 groupshared uint gs_first[GG_LISTS];
@@ -60,13 +64,14 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     const gg_blade b = gg_pool[index];
     const uint type = gg_blade_type(b);
     const float3 to = b.pos - gg_eye.xyz;
+    const float d2 = dot(to, to);
 
     bool drawn = type != GG_TYPE_NONE;
     uint size_q = 0;
 
     if (drawn)
     {
-        const float T = gg_threshold(dot(to, to));
+        const float T = gg_threshold(d2);
         const float r = (float((page.y & GG_PAGE_RANK) + tid) + 0.5) * (1.0 / GG_RANKS);
         size_q = (uint)round(saturate((T - r) / T * gg_cull_misc.y) * 1023.0);
         drawn = r < min(T, gg_thin.x) && size_q > 0; // a blade shrunk to nothing is not drawn
@@ -117,13 +122,13 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         size_shadow = (uint)round(float(size_q) * saturate((gg_shadow.x - length(to.xz)) * gg_shadow.y));
     const bool shadow = size_shadow > 0;
 
-    const uint view_list = dot(to, to) > gg_cards[type >> 2][type & 3] ? 128 + type : type;
+    const uint view_list = d2 > gg_cards[type >> 2][type & 3] ? GG_CARDS + type : min((uint)(0.5 * log2(max(d2, 1.0))), GG_BANDS - 1) * 64 + type;
 
     uint local_view = 0, local_shadow = 0;
     if (view)
         InterlockedAdd(gs_count[view_list], 1, local_view);
     if (shadow)
-        InterlockedAdd(gs_count[64 + type], 1, local_shadow);
+        InterlockedAdd(gs_count[GG_SHADOW + type], 1, local_shadow);
     GroupMemoryBarrierWithGroupSync();
 
     for (uint l = tid; l < GG_LISTS; l += GG_PAGE)
@@ -140,8 +145,8 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     }
     if (shadow)
     {
-        const uint slot = gs_first[64 + type] + local_shadow;
-        const float2 list = gg_lists[64 + type].xy;
+        const uint slot = gs_first[GG_SHADOW + type] + local_shadow;
+        const float2 list = gg_lists[GG_SHADOW + type].xy;
         if (slot < (uint)list.y)
             gg_list[(uint)list.x + slot] = index | (size_shadow << 22);
     }

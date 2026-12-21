@@ -29,7 +29,11 @@ public:
     static constexpr u32 cluster_pages = cluster_ranks / page_blades;
     static constexpr u32 block_side = 8; // clusters per side of a block (64 m), culled first
     static constexpr u32 max_types = 64;
-    static constexpr u32 max_lists = max_types * 3; // per detail model: the view, the sun shadows, the cards of the view
+    // The view lists by distance, [2^b, 2^(b+1)) m (the first from 0, the last to the cards): drawn band after band, nearest first, the early
+    // depth test drops the pixels behind the grass already drawn
+    static constexpr u32 view_bands = 6;
+    static constexpr u32 card_lists = view_bands * max_types, shadow_lists = card_lists + max_types;
+    static constexpr u32 max_lists = shadow_lists + max_types; // per detail model: the view bands, the cards of the view, the sun shadows
     static constexpr u32 max_slot_tris = 1024;
     static constexpr u32 max_gen_tris = 131072; // per frame
     static constexpr u32 max_gen_jobs = 64; // per frame
@@ -144,7 +148,7 @@ private:
     bool m_jobs_done{true}; // m_jobs dispatched by Prepare; else kept for the next frame (no Prepare in a frame Render skips)
     xr_vector<SlotIn> m_gen_slots;
     xr_vector<TriIn> m_gen_tris;
-    u32 m_type_count[max_lists]{}; // list capacity per detail model: the view, the sun shadows, the cards of the view
+    u32 m_type_count[max_lists]{}; // list capacity per detail model (max_lists)
     u32 m_type_base[max_lists]{};
     u32 m_list_size{};
 
