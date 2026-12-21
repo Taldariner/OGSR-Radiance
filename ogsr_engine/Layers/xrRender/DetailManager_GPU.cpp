@@ -114,7 +114,6 @@ void begin(ID3D11DeviceContext* c)
         if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
         {
             const u32* a = static_cast<const u32*>(m.pData);
-            constexpr u32 T = DetailGPU::max_types;
             for (u32 l = 0; l < DetailGPU::list_groups * types; ++l)
             {
                 const double n = a[l * 5 + 1], tris = n * a[l * 5] / 3;
