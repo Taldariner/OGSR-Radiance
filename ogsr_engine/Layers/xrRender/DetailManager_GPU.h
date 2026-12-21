@@ -73,7 +73,7 @@ public:
     bool ok() const { return m_ok; }
 
     void Calc(); // MT_CALC, worker thread: clusters, generation jobs, list sizes
-    void Prepare(CBackend& cmd_list); // immediate context, before the scene: the grass cover, the generation
+    void Prepare(CBackend& cmd_list); // immediate context, before the scene: the generation
     void Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height); // then after the opaque geometry, its depth bound
     void Render(CBackend& cmd_list, bool shadows, light* L);
 
@@ -126,7 +126,7 @@ private:
     bool m_ok{};
     bool m_pool_full_logged{};
 
-    // The slots of level.details with their small holes filled (FillHoles): read by the generation and the cover instead of the level's
+    // The slots of level.details with their small holes filled (FillHoles): read by the generation instead of the level's
     xr_vector<DetailSlot> m_slots;
 
     // Level grid of clusters, of blocks
@@ -225,24 +225,9 @@ private:
     ref_geom m_card_geom;
     float m_card_d2[max_types]{}; // squared distance (Calc)
 
-    // The grass cover of the terrain (grass_cover.h): a texel per detail slot, the colour of its grass and how much ground it covers
-    ID3D11Texture2D* m_cover{};
-    ID3D11UnorderedAccessView* m_cover_uav{};
-    ref_texture m_cover_tex; // $user$grass_cover
-    ID3D11Buffer* m_level_slots{};
-    ID3D11ShaderResourceView* m_level_slots_srv{};
-    ID3D11Buffer* m_colors{};
-    ID3D11ShaderResourceView* m_colors_srv{};
-    ID3D11UnorderedAccessView* m_colors_uav{};
-    Fvector4 m_type_rect[max_types]{}; // UV bounds of the detail models
-    ref_cs m_cs_color, m_cs_cover;
-    bool m_cover_dirty{true}, m_cover_ready{};
-
     void FillHoles();
     bool CreateCards();
     void LoadClusters();
-    void CreateCover();
-    void BuildCover(CBackend& cmd_list);
     bool CreateResources();
     bool GrowPool(u32 pages); // Calc: a bigger pool, the old one kept for the copy
     bool EnsureList(u32 size);

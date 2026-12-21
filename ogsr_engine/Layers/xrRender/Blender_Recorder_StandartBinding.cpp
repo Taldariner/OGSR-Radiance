@@ -204,17 +204,6 @@ static class cl_times final : public R_constant_setup
     }
 } binder_times;
 
-// GPU grass, the grass cover of the terrain (grass_cover.h, DetailGPU): uv of the world xz, parameters (x = 0: off)
-extern Fvector4 g_grass_cover[2];
-static class cl_grass_cover_uv final : public R_constant_setup
-{
-    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[0]); }
-} binder_grass_cover_uv;
-static class cl_grass_cover_params final : public R_constant_setup
-{
-    void setup(CBackend& cmd_list, R_constant* C) override { cmd_list.set_c(C, g_grass_cover[1]); }
-} binder_grass_cover_params;
-
 // eye-params
 static class cl_eye_P final : public R_constant_setup
 {
@@ -892,8 +881,6 @@ void CBlender_Compile::SetMapping() const
 
     // eye-params
     r_Constant("eye_position", &binder_eye_P);
-    r_Constant("grass_cover_uv", &binder_grass_cover_uv);
-    r_Constant("grass_cover_params", &binder_grass_cover_params);
     r_Constant("eye_position_lerp", &binder_eye_PL); // crookr
     r_Constant("eye_direction", &binder_eye_D);
     r_Constant("eye_direction_lerp", &binder_eye_DL); // crookr

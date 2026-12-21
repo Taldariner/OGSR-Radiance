@@ -11,8 +11,6 @@
 extern float ps_current_detail_density;
 extern float ps_current_detail_scale;
 
-Fvector4 g_grass_cover[2]{}; // grass_cover.h: uv of the world xz, parameters (Blender_Recorder_StandartBinding.cpp)
-
 namespace
 {
 constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above the grass VS textures
@@ -181,7 +179,6 @@ DetailGPU::DetailGPU(CDetailManager& dm)
 
     FillHoles();
     LoadClusters();
-    CreateCover();
     m_gen_fill = ps_r__grass_gpu_fill;
     m_gen_slope = ps_ssfx_terrain_grass_slope;
     m_ok = true;
@@ -193,17 +190,6 @@ DetailGPU::~DetailGPU()
 {
     if (m_ground_task.valid())
         m_ground_task.wait();
-
-    g_grass_cover[1].x = 0.f;
-    if (m_cover_tex)
-        m_cover_tex->surface_set(nullptr);
-    _RELEASE(m_cover_uav);
-    _RELEASE(m_cover);
-    _RELEASE(m_level_slots_srv);
-    _RELEASE(m_level_slots);
-    _RELEASE(m_colors_srv);
-    _RELEASE(m_colors_uav);
-    _RELEASE(m_colors);
 
     _RELEASE(m_pool_srv);
     _RELEASE(m_pool_uav);
@@ -461,131 +447,6 @@ void DetailGPU::LoadClusters()
     for (Block& B : m_blocks)
         if (B.grass)
             B.vis.box.getsphere(B.vis.sphere.P, B.vis.sphere.R);
-}
-
-// The grass cover: its texture (bound to the terrain as $user$grass_cover), the slots of the level, the colours of the detail models.
-// Without its shaders the terrain has no tint, the grass is the same.
-void DetailGPU::CreateCover()
-{
-    if (!shader_exists("grass_gpu_color.cs") || !shader_exists("grass_gpu_cover.cs"))
-    {
-        Msg("! [%s] the shaders of the grass cover are missing: no terrain tint", __FUNCTION__);
-        return;
-    }
-
-    const DetailHeader& H = m_dm.dtH;
-
-    D3D11_TEXTURE2D_DESC desc{};
-    desc.Width = H.size_x;
-    desc.Height = H.size_z;
-    desc.MipLevels = 1;
-    desc.ArraySize = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    if (FAILED(HW.pDevice->CreateTexture2D(&desc, nullptr, &m_cover)))
-    {
-        Msg("! [%s] can't create the grass cover [%u x %u]: no terrain tint", __FUNCTION__, H.size_x, H.size_z);
-        return;
-    }
-
-    D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-    uav.Format = desc.Format;
-    uav.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
-    uav.Texture2D.MipSlice = 0;
-    HW.pDevice->CreateUnorderedAccessView(m_cover, &uav, &m_cover_uav);
-
-    static_assert(sizeof(DetailSlot) == 16);
-    m_level_slots = create_buffer(H.size_x * H.size_z * sizeof(DetailSlot), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE,
-                                  D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(DetailSlot), "grass level slots", m_slots.data());
-    m_level_slots_srv = create_srv(m_level_slots, H.size_x * H.size_z);
-
-    m_colors = create_buffer(max_types * sizeof(Fvector4), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
-                             D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(Fvector4), "grass colours");
-    m_colors_srv = create_srv(m_colors, max_types);
-    m_colors_uav = create_uav(m_colors, max_types, false);
-
-    if (!m_cover_uav || !m_level_slots_srv || !m_colors_srv || !m_colors_uav)
-    {
-        Msg("! [%s] the grass cover resources failed: no terrain tint", __FUNCTION__);
-        _RELEASE(m_cover_uav);
-        _RELEASE(m_cover);
-        return;
-    }
-
-    for (u32 t = 0; t < m_dm.objects.size(); ++t)
-    {
-        const CDetail& object = m_dm.objects[t];
-        Fvector4& rect = m_type_rect[t];
-        rect.set(1.f, 1.f, 0.f, 0.f);
-        for (u32 v = 0; v < object.number_vertices; ++v)
-        {
-            rect.x = std::min(rect.x, object.vertices[v].u);
-            rect.y = std::min(rect.y, object.vertices[v].v);
-            rect.z = std::max(rect.z, object.vertices[v].u);
-            rect.w = std::max(rect.w, object.vertices[v].v);
-        }
-    }
-
-    m_cs_color = DEV->_CreateCS("grass_gpu_color");
-    m_cs_cover = DEV->_CreateCS("grass_gpu_cover");
-
-    m_cover_tex = DEV->_CreateTexture("$user$grass_cover");
-    m_cover_tex->surface_set(m_cover);
-    g_grass_cover[0].set(0.5f / float(H.size_x), 0.5f / float(H.size_z), float(H.offs_x) / float(H.size_x), float(H.offs_z) / float(H.size_z));
-}
-
-// The colours of the detail models (their textures are loaded once they are drawn: until then, the next frame), then the cover
-void DetailGPU::BuildCover(CBackend& cmd_list)
-{
-    if (!m_cover_dirty || !m_cover_uav)
-        return;
-
-    ID3D11ShaderResourceView* textures[max_types]{};
-    for (u32 t = 0; t < m_dm.objects.size(); ++t)
-    {
-        // The texture of the model: the only one of the pixel shader (details_gpu.s)
-        const SPass& pass = *m_dm.objects[t].shader_gpu->E[0]->passes[0];
-        if (!pass.T)
-            return;
-        for (const auto& [stage, texture] : *pass.T)
-        {
-            if (stage < CTexture::rstVertex && texture)
-            {
-                textures[t] = texture->get_SRView();
-                break;
-            }
-        }
-        if (!textures[t])
-            return;
-    }
-
-    ZoneScoped;
-
-    cmd_list.set_CS(m_cs_color);
-    cmd_list.set_Constants(&m_cs_color->constants);
-    for (u32 t = 0; t < m_dm.objects.size(); ++t)
-    {
-        cmd_list.set_c("gg_rect", m_type_rect[t]);
-        cmd_list.set_c("gg_color_out", float(t), 0.f, 0.f, 0.f);
-        cmd_list.set_CS_SRV(0, textures[t]);
-        cmd_list.set_CS_UAV(0, m_colors_uav);
-        cmd_list.Dispatch(1, 1, 1);
-    }
-
-    const DetailHeader& H = m_dm.dtH;
-    cmd_list.set_CS(m_cs_cover);
-    cmd_list.set_Constants(&m_cs_cover->constants);
-    cmd_list.set_c("gg_cover_size", float(H.size_x), float(H.size_z), 1.f + 4.f * m_gen_fill, 0.f);
-    cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
-    cmd_list.set_CS_SRV(0, m_level_slots_srv);
-    cmd_list.set_CS_SRV(1, m_colors_srv);
-    cmd_list.set_CS_UAV(0, m_cover_uav);
-    cmd_list.Dispatch((H.size_x + 7) / 8, (H.size_z + 7) / 8, 1);
-
-    m_cover_dirty = false;
-    m_cover_ready = true;
 }
 
 // The curve of grass_gpu_cull.cs
@@ -1043,7 +904,6 @@ void DetailGPU::Calc()
     if (can_generate && (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope))
     {
         FreeAll();
-        m_cover_dirty = true;
         m_gen_fill = ps_r__grass_gpu_fill;
         m_gen_slope = ps_ssfx_terrain_grass_slope;
     }
@@ -1158,10 +1018,6 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     cmd_list.SRVSManager.SetVSResource(vs_pool_slot, nullptr);
     cmd_list.SRVSManager.SetVSResource(vs_list_slot, nullptr);
     cmd_list.SRVSManager.Apply(cmd_list.context_id);
-
-    // The grass cover of the terrain: once (and when the fill changes); its strength and the near distance for the shaders of the frame
-    BuildCover(cmd_list);
-    g_grass_cover[1].set(m_cover_ready ? ps_r__grass_gpu_tint : 0.f, _sqr(m_near), 0.f, 0.f);
 
     // The pool grew: its blades into the new one, before the jobs write the new pages
     if (m_pool_old)

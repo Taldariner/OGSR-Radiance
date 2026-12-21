@@ -335,7 +335,6 @@ float ps_current_detail_scale = 1.f;
 
 int ps_r__grass_gpu = 0;
 float ps_r__grass_gpu_fill = 0.f;
-float ps_r__grass_gpu_tint = 0.8f;
 
 float ps_r2_gloss_factor = 4.0f;
 
@@ -766,13 +765,11 @@ void xrRender_initconsole()
 
     CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 70, 1000);
     CMD4(CCC_detail_reset, "r__detail_density", &ps_current_detail_density, 0.2f, 0.9f);
-    CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.5f, 2.0f);
+    CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.7f, 2.0f);
     // GPU grass (DetailManager_GPU.h): 1 = on; r__detail_density near, falling with the distance as far as the pool holds to r__detail_radius
     CMD4(CCC_Integer, "r__grass_gpu", &ps_r__grass_gpu, 0, 1);
     // the sparse slots of level.details filled: density d (1 + 4 fill) up to 1, 0 = as the level made them (regenerates the grass)
     CMD4(CCC_Float, "r__grass_gpu_fill", &ps_r__grass_gpu_fill, 0.f, 1.f);
-    // the terrain and the far blades take the colour of the grass as much as the distance thins it out (grass_cover.h): its strength
-    CMD4(CCC_Float, "r__grass_gpu_tint", &ps_r__grass_gpu_tint, 0.f, 1.f);
 
 
     CMD4(CCC_Integer, "r__tf_aniso", &ps_r__tf_Anisotropic, 1, 16);

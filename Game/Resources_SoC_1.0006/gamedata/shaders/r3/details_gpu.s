@@ -9,7 +9,6 @@ local function resources(shader, t_base)
     shader:dx10texture("s_benders_aux", "$user$benders_aux")
     shader:dx10texture("s_benders_old", "$user$benders_old")
     shader:dx10texture("s_benders_aux_old", "$user$benders_aux_old")
-    shader:dx10texture("s_grass_cover", "$user$grass_cover")
 
     shader:dx10sampler("smp_base")
     shader:dx10sampler("smp_linear")

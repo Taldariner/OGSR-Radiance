@@ -1,4 +1,4 @@
-// GPU grass (grass_gpu.h): deffer_grass.ps, far blades in the colour of the grass cover of the terrain (deffer_grass_gpu.vs)
+// GPU grass (grass_gpu.h): deffer_grass.ps without the dither of the distance fade (the blades shrink instead) and the normalize (unit)
 #include "common.h"
 
 #include "sload.h"
@@ -17,7 +17,6 @@ struct p_grass
     float2 tcdh : TEXCOORD0; // Texture coordinates
     float4 position : TEXCOORD1; // position + hemi
     nointerpolation float4 N : TEXCOORD2; // eye-space normal of the ground, unit (the world is the identity), the same over the blade
-    nointerpolation float4 cover : TEXCOORD3; // colour of the cover, how much of it
     float4 hpos_curr : TEXCOORD8;
     float4 hpos_old : TEXCOORD9;
     float4 hpos : SV_Position;
@@ -38,8 +37,6 @@ f_deffer main(p_grass I)
 #endif
 
     const float4 Ne = float4(I.N.xyz, I.position.w);
-
-    D.rgb = lerp(D.rgb, I.cover.rgb, I.cover.a);
 
     f_deffer O = pack_gbuffer(Ne, float4(I.position.xyz + Ne.xyz * def_virtualh / 2.h, ms), float4(D.rgb, gloss));
 

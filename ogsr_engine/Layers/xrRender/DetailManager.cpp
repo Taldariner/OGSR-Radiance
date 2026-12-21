@@ -489,9 +489,6 @@ void CDetailManager::WaitCalculation()
 
 void CDetailManager::PrepareGPU(CBackend& cmd_list)
 {
-    extern Fvector4 g_grass_cover[2];
-    g_grass_cover[1].x = 0.f; // the terrain tint: set by the GPU grass when it is on
-
     if (!dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
         return;
 

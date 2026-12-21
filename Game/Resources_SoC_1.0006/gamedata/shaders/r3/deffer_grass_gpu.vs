@@ -7,11 +7,6 @@
 #include "grass_vs_common.h"
 #include "grass_gpu.h"
 
-// The grass cover of the terrain (grass_cover.h): far blades take its colour, the blades and the ground between them read as one field
-Texture2D s_grass_cover;
-uniform float4 grass_cover_uv;
-uniform float4 grass_cover_params;
-
 cbuffer grass_gpu_draw
 {
     float4 gg_draw; // list base, list capacity, scale at random 0, at random 1 (with r__detail_scale)
@@ -31,14 +26,13 @@ struct v_grass_gpu
     uint iid : SV_InstanceID;
 };
 
-// v2p_grass with the colour of the cover (deffer_grass_gpu.ps); the shadow maps (deffer_grass_gpu_depth.vs) need where the blade is only
+// v2p_grass with the normal of the ground not interpolated (deffer_grass_gpu.ps); the shadow maps (deffer_grass_gpu_depth.vs) need where the blade is only
 struct v2p_grass_gpu
 {
     float2 tcdh : TEXCOORD0;
 #ifndef GG_DEPTH
     float4 position : TEXCOORD1;
     nointerpolation float4 N : TEXCOORD2; // the same over the blade
-    nointerpolation float4 cover : TEXCOORD3; // colour of the cover, how much of it
     float4 hpos_curr : TEXCOORD8;
     float4 hpos_old : TEXCOORD9;
 #endif
@@ -101,11 +95,6 @@ v2p_grass_gpu main(v_grass_gpu v)
     O.N = g.N;
     O.hpos_curr = g.hpos_curr;
     O.hpos_old = g.hpos_old;
-
-    // As the terrain (grass_cover.h): the colour of the cover as much as the distance thins the blades out
-    O.cover = float4(0, 0, 0, grass_cover_params.x * saturate(1.0 - grass_cover_params.y / (d * d)));
-    if (O.cover.a > 0)
-        O.cover.rgb = s_grass_cover.SampleLevel(smp_linear, b.pos.xz * grass_cover_uv.xy + grass_cover_uv.zw, 0).rgb;
 #endif
     return O;
 }
