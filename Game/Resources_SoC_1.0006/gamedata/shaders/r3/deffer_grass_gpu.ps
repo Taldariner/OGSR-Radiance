@@ -12,9 +12,6 @@
 #include "settings_screenspace_FLORA.h"
 #endif
 
-static float DITHER_THRESHOLDS[16] = {1.0 / 17.0, 9.0 / 17.0,  3.0 / 17.0, 11.0 / 17.0, 13.0 / 17.0, 5.0 / 17.0, 15.0 / 17.0, 7.0 / 17.0,
-                                      4.0 / 17.0, 12.0 / 17.0, 2.0 / 17.0, 10.0 / 17.0, 16.0 / 17.0, 8.0 / 17.0, 14.0 / 17.0, 6.0 / 17.0};
-
 // grass_vs_common.h: 1 in the shadow maps
 cbuffer dynamic_inter_grass
 {
@@ -26,7 +23,7 @@ struct p_grass
 {
     float2 tcdh : TEXCOORD0; // Texture coordinates
     float4 position : TEXCOORD1; // position + hemi
-    float4 N : TEXCOORD2; // nmap 2 eye - 1
+    float4 N : TEXCOORD2; // eye-space normal (w: unused, deffer_grass.ps fades by it)
     float4 cover : TEXCOORD3; // colour of the cover, how much of it
     float4 hpos_curr : TEXCOORD8;
     float4 hpos_old : TEXCOORD9;
@@ -36,50 +33,22 @@ struct p_grass
 f_deffer main(p_grass I)
 {
     float4 D = tbase(I.tcdh);
-	
     calc_alpha_test(I.tcdh.xy, D.a);
-
-    float ms = xmaterial;
-    float gloss = def_gloss;
-
-    // Dither
-    float4 Postc = mul(m_P, float4(I.position.xyz, 1));
-    float2 tc = (Postc.xy / Postc.w) * float2(0.5f, -0.5f) + 0.5f;
-
-    float2 dither_uv = tc * screen_res.xy; // Aspect ratio
-    uint dither_idx = (uint(dither_uv.x) % 4) * 4 + uint(dither_uv.y) % 4;
-
-    clip(I.N.w - DITHER_THRESHOLDS[dither_idx]);
 
     // A shadow map takes the depth only
     if (m_taa_jitter_disable > 0)
         return (f_deffer)0;
 
 #ifdef SSFX_FLORAFIX
-    // Material value ( MAT_FLORA )
-    ms = MAT_FLORA;
-
-    // Fake gloss
-    gloss = lerp(ssfx_florafixes_1.x, ssfx_florafixes_1.y, rain_params.y);
-#endif
-
-#ifdef USE_LM_HEMI
-    // float4 lm = tex2D(s_hemi, I.lmh);
-    float4 lm = s_hemi.Sample(smp_rtlinear, I.lmh);
-    // float h = dot(lm.rgb,1.h/3.h);
-    float h = get_hemi(lm);
-#ifdef USE_R2_STATIC_SUN
-    // ms = lm.w;
-    ms = get_sun(lm);
-#endif
+    // Material value ( MAT_FLORA ), fake gloss
+    const float ms = MAT_FLORA;
+    const float gloss = lerp(ssfx_florafixes_1.x, ssfx_florafixes_1.y, rain_params.y);
 #else
-    float h = I.position.w;
-#ifdef USE_R2_STATIC_SUN
-    ms = I.tcdh.w;
-#endif
+    const float ms = xmaterial;
+    const float gloss = def_gloss;
 #endif
 
-    float4 Ne = float4(normalize((float3)I.N.xyz), h);
+    const float4 Ne = float4(normalize(I.N.xyz), I.position.w);
 
     D.rgb = lerp(D.rgb, I.cover.rgb, I.cover.a);
 

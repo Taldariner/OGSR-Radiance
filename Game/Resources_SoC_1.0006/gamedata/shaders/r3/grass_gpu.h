@@ -13,6 +13,7 @@
 #define GG_CLUSTER 8.0 // m
 #define GG_CELL (GG_CLUSTER / 128.0)
 #define GG_TYPE_NONE 63 // no blade in the cell
+#define GG_TILE 16 // pixels per side of a tile of the occlusion depth (grass_gpu_tiles.cs)
 
 // 20 bytes, DetailGPU::Blade
 struct gg_blade

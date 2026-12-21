@@ -354,7 +354,7 @@ void CRender::Render()
       // Before every pass that bends grass or bushes: the shadow passes on deferred contexts run after this one (render_PLAN_bend_map.md 2.3)
     Target->phase_benders_map(cmd_list);
 
-    // GPU grass: generation and culling, before every grass pass of the frame
+    // GPU grass: generation, before every grass pass of the frame (the culling after PART0)
     if (Details)
         Details->PrepareGPU(cmd_list);
 
@@ -403,6 +403,10 @@ void CRender::Render()
     //******* Main render :: PART-1 (second)
     {
         PIX_EVENT(DEFER_PART1_SPLIT);
+
+        // GPU grass: the blades behind the opaque geometry of PART0 are not drawn
+        if (Details)
+            Details->CullGPU(cmd_list, Target->rt_Base_Depth->pTexture->get_SRView(), Target->rt_Base_Depth->dwWidth, Target->rt_Base_Depth->dwHeight);
 
         // level
         Target->phase_scene_begin(cmd_list);

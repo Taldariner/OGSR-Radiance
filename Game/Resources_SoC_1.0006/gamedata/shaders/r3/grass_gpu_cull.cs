@@ -3,8 +3,9 @@
 //   Density: a blade is drawn while its rank fraction is below the threshold at its distance: the near fraction up to D0, then
 //   (D0 / d)^2, to 0 at the radius. Near its own threshold (of the curve without the near cap, so the blades within D0 keep their size)
 //   a blade shrinks to 0: blades never pop.
-//   Lists: the view (pages of the clusters in the frustum, the blades in it) and the sun shadows (pages of the clusters around the camera,
-//   seen or not; the blades shrink to 0 towards the shadow radius, so their shadows never pop either).
+//   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs)
+//   and the sun shadows (pages of the clusters around the camera, seen or not; the blades shrink to 0 towards the shadow radius, so their
+//   shadows never pop either).
 
 #include "grass_gpu.h"
 
@@ -13,7 +14,10 @@ cbuffer grass_gpu_cull
     float4 gg_eye; // camera position, -
     float4 gg_planes[6]; // view frustum: outside where dot(n, p) + d > r
     float4 gg_thin; // rank fraction drawn near, D0^2, radius, 1 / fade width at the radius
-    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), falloff / 2 (r__grass_gpu_falloff), -
+    float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), falloff / 2 (r__grass_gpu_falloff), 1 / r__grass_gpu_near
+    float4x4 gg_vp; // the view-projection of the frame
+    float4 gg_occ; // tiles in x, in y; the widening of deffer_grass_gpu.vs: its limit (r__grass_gpu_widen), of the density scale
+    float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[128]; // the view list, then the sun shadow list per detail model: base, capacity
@@ -22,6 +26,8 @@ cbuffer grass_gpu_cull
 
 StructuredBuffer<gg_blade> gg_pool : register(t0);
 StructuredBuffer<uint2> gg_pages : register(t1); // pool page, first rank | lists
+
+Texture2D<float> gg_tiles : register(t2); // grass_gpu_tiles.cs
 
 RWStructuredBuffer<uint> gg_list : register(u0);
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per list, 5 uints
@@ -83,6 +89,26 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         const uint planes = (uint)gg_cull_misc.x;
         for (uint i = 0; i < planes; ++i)
             view = view && dot(gg_planes[i].xyz, c) + gg_planes[i].w <= radius;
+
+        // Hidden: the nearest point of the blade, as wide as the VS draws it, behind the farthest depth of every tile it covers (a blade over
+        // more than 4 x 4 tiles is near: not tested)
+        const float r_drawn = radius * clamp(pow(max(length(to) * gg_cull_misc.w, 1.0), gg_cull_misc.z), 1.0, gg_occ.z) * gg_occ.w;
+        const float4 clip = mul(gg_vp, float4(c, 1));
+        const float z = clip.w - r_drawn;
+        if (view && z > 0)
+        {
+            const float2 t = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * gg_occ.xy;
+            const float2 e = r_drawn * gg_occ_depth.xy / z;
+            const int2 lo = max(int2(t - e), 0), hi = min(int2(t + e), int2(gg_occ.xy) - 1);
+            if (all(hi - lo < 4))
+            {
+                float far = 0;
+                for (int y = lo.y; y <= hi.y; ++y)
+                    for (int x = lo.x; x <= hi.x; ++x)
+                        far = max(far, gg_tiles[int2(x, y)]);
+                view = gg_occ_depth.z + gg_occ_depth.w / z <= far;
+            }
+        }
     }
 
     uint size_shadow = 0;

@@ -2,8 +2,9 @@
 
 // GPU grass (r__grass_gpu 1). The blades of an 8 x 8 m cluster (4 x 4 detail slots) are generated once into a pool on the GPU
 // (grass_gpu_gen.cs: the rules of CDetailManager::cache_Decompress, the ground from the slot triangles given by the CPU); every frame
-// the CPU culls the clusters (frustum, HOM) and grass_gpu_cull.cs picks the visible blades into a list per detail model, drawn by
-// DrawIndexedInstancedIndirect (deffer_grass_gpu.vs). Nothing per blade on the CPU, nothing copied per frame.
+// the CPU culls the clusters (frustum, HOM) and grass_gpu_cull.cs picks the visible blades (in the frustum, not behind the geometry drawn
+// before them) into a list per detail model, drawn by DrawIndexedInstancedIndirect (deffer_grass_gpu.vs). Nothing per blade on the CPU,
+// nothing copied per frame.
 //
 // The cells of a cluster have ranks (bit-reversed Morton, grass_gpu.h): the density is the fraction of the ranks drawn, full up to
 // r__grass_gpu_near, then falling as (near / d)^2 to 0 at r__detail_radius. A cluster holds the ranks it needs at its distance
@@ -34,6 +35,7 @@ public:
     static constexpr u32 max_gen_jobs = 64; // per frame
     static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
+    static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
 
     // The page record of the cull: first rank and the lists it goes to
     static constexpr u32 page_view = 1u << 31, page_shadow = 1u << 30;
@@ -65,7 +67,8 @@ public:
     bool ok() const { return m_ok; }
 
     void Calc(); // MT_CALC, worker thread: clusters, generation jobs, list sizes
-    void Prepare(CBackend& cmd_list); // immediate context, before every grass pass of the frame: generation and culling on the GPU
+    void Prepare(CBackend& cmd_list); // immediate context, before the scene: the grass cover, the generation
+    void Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height); // then after the opaque geometry, its depth bound
     void Render(CBackend& cmd_list, bool shadows, light* L);
 
 private:
@@ -201,7 +204,13 @@ private:
     ID3D11Buffer* m_tris_in{};
     ID3D11ShaderResourceView* m_tris_in_srv{};
 
-    ref_cs m_cs_gen, m_cs_cull;
+    // The farthest depth per tile of the scene before the grass (grass_gpu_tiles.cs)
+    ID3D11Texture2D* m_tiles{};
+    ID3D11ShaderResourceView* m_tiles_srv{};
+    ID3D11UnorderedAccessView* m_tiles_uav{};
+    u32 m_tiles_w{}, m_tiles_h{};
+
+    ref_cs m_cs_gen, m_cs_cull, m_cs_tiles;
 
     // The grass cover of the terrain (grass_cover.h): a texel per detail slot, the colour of its grass and how much ground it covers
     ID3D11Texture2D* m_cover{};

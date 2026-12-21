@@ -174,7 +174,9 @@ public:
     void Load();
     void Unload();
     void Render(CBackend& cmd_list, bool shadows = false, light* L = nullptr);
-    // Immediate context, once per frame before the grass passes (the shadow passes on deferred contexts run later): the GPU grass compute
+    // Immediate context, once per frame before the grass passes (the shadow passes on deferred contexts run later): the GPU grass compute,
+    // the generation before the scene, the culling after its opaque geometry (the depth target, unbound to be read)
     void PrepareGPU(CBackend& cmd_list);
+    void CullGPU(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height);
     void Clear();
 };

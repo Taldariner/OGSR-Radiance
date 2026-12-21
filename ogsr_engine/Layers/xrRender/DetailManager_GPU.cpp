@@ -102,7 +102,8 @@ bool shader_exists(LPCSTR file)
 DetailGPU::DetailGPU(CDetailManager& dm)
     : m_dm(dm)
 {
-    if (!shader_exists("details_gpu.s") || !shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("deffer_grass_gpu.vs"))
+    if (!shader_exists("details_gpu.s") || !shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("grass_gpu_tiles.cs") ||
+        !shader_exists("deffer_grass_gpu.vs"))
     {
         Msg("! [%s] the shaders of the GPU grass are missing: the CPU grass", __FUNCTION__);
         return;
@@ -129,6 +130,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
 
     m_cs_gen = DEV->_CreateCS("grass_gpu_gen");
     m_cs_cull = DEV->_CreateCS("grass_gpu_cull");
+    m_cs_tiles = DEV->_CreateCS("grass_gpu_tiles");
 
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
         if (m_dm.objects[t].m_Flags.is(DO_NO_WAVING))
@@ -169,6 +171,9 @@ DetailGPU::~DetailGPU()
     _RELEASE(m_list);
     _RELEASE(m_args_uav);
     _RELEASE(m_args);
+    _RELEASE(m_tiles_srv);
+    _RELEASE(m_tiles_uav);
+    _RELEASE(m_tiles);
     _RELEASE(m_pages_srv);
     _RELEASE(m_pages);
     _RELEASE(m_slots_in_srv);
@@ -1184,6 +1189,15 @@ void DetailGPU::Prepare(CBackend& cmd_list)
         }
         m_jobs_done = true;
     }
+}
+
+void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const u32 width, const u32 height)
+{
+    ZoneScoped;
+    PIX_EVENT_CTX(cmd_list, DetailGPU_Cull);
+    GPU_ZONE_STR(cmd_list, gpu_zone_grass_cull, "GRASS_CULL");
+
+    auto* context = HW.get_context(cmd_list.context_id);
 
     // Indirect args: the index count of each model, no instances yet
     u32 args[max_lists * 5]{};
@@ -1195,7 +1209,30 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     context->UpdateSubresource(m_args, 0, nullptr, args, 0, 0);
 
     const u32 pages_n = m_vis_pages.size() / 2;
-    if (!pages_n)
+    const u32 tiles_w = (width + tile_size - 1) / tile_size, tiles_h = (height + tile_size - 1) / tile_size;
+    if (tiles_w != m_tiles_w || tiles_h != m_tiles_h)
+    {
+        _RELEASE(m_tiles_srv);
+        _RELEASE(m_tiles_uav);
+        _RELEASE(m_tiles);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = tiles_w;
+        desc.Height = tiles_h;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R32_FLOAT;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (SUCCEEDED(HW.pDevice->CreateTexture2D(&desc, nullptr, &m_tiles)))
+        {
+            HW.pDevice->CreateShaderResourceView(m_tiles, nullptr, &m_tiles_srv);
+            HW.pDevice->CreateUnorderedAccessView(m_tiles, nullptr, &m_tiles_uav);
+        }
+        m_tiles_w = tiles_w;
+        m_tiles_h = tiles_h;
+    }
+    if (!pages_n || !m_tiles_srv || !m_tiles_uav)
         return;
 
     {
@@ -1229,19 +1266,32 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     const float R = float(ps_r__detail_radius);
     const float S = m_shadow_radius;
 
+    // The farthest depth per tile: the depth target unbound to be read (phase_scene_begin binds it again)
+    cmd_list.set_ZB(nullptr);
+    cmd_list.set_CS(m_cs_tiles);
+    cmd_list.set_Constants(&m_cs_tiles->constants);
+    cmd_list.set_CS_SRV(0, depth);
+    cmd_list.set_CS_UAV(0, m_tiles_uav);
+    cmd_list.Dispatch(tiles_w, tiles_h, 1);
+
     static const shared_str c_planes{"gg_planes"}, c_types{"gg_types"}, c_lists{"gg_lists"}, c_cabin{"gg_cabin"};
     cmd_list.set_CS(m_cs_cull);
     cmd_list.set_Constants(&m_cs_cull->constants);
     cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
     cmd_list.set_ConstantDirect(c_planes, m_planes, sizeof m_planes);
     cmd_list.set_c("gg_thin", std::min(1.f, 1.f / (256.f * density * density)) * m_scale, _sqr(ps_r__grass_gpu_near), R, 1.f / (radius_fade * R));
-    cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, ps_r__grass_gpu_falloff * 0.5f, 0.f);
+    cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, ps_r__grass_gpu_falloff * 0.5f, 1.f / ps_r__grass_gpu_near);
+    const Fmatrix& P = Device.mProject;
+    cmd_list.set_c("gg_vp", Device.mFullTransform);
+    cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), ps_r__grass_gpu_widen, std::min(1.f / std::sqrt(m_scale), 2.f));
+    cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
     cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, sizeof lists);
     cmd_list.set_ConstantDirect(c_cabin, cabin, sizeof cabin);
     cmd_list.set_CS_SRV(0, m_pool_srv);
     cmd_list.set_CS_SRV(1, m_pages_srv);
+    cmd_list.set_CS_SRV(2, m_tiles_srv);
     cmd_list.set_CS_UAV(0, m_list_uav);
     cmd_list.set_CS_UAV(1, m_args_uav);
     cmd_list.Dispatch(pages_n, 1, 1);

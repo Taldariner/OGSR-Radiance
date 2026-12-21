@@ -501,6 +501,12 @@ void CDetailManager::PrepareGPU(CBackend& cmd_list)
         m_gpu->Prepare(cmd_list);
 }
 
+void CDetailManager::CullGPU(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const u32 width, const u32 height)
+{
+    if (m_gpu_active && dtFS && psDeviceFlags.is(rsDetails) && !CRender::ShouldSkipRender())
+        m_gpu->Cull(cmd_list, depth, width, height);
+}
+
 u32 reset_frame = 0;
 
 void CDetailManager::StartCalculationAsync()
