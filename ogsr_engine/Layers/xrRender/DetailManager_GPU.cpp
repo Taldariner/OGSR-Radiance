@@ -1397,13 +1397,15 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
         if (frame >= 3 && SUCCEEDED(context->Map(staging[frame % 3], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
         {
             const u32* a = static_cast<const u32*>(m.pData);
-            double vb{}, vt{}, sb{}, st{};
+            double vb{}, vt{}, sb{}, st{}, cb{}, ct{};
             for (u32 t = 0; t < max_types; ++t)
             {
                 vb += a[t * 5 + 1];
                 vt += double(a[t * 5 + 1]) * a[t * 5] / 3;
                 sb += a[(max_types + t) * 5 + 1];
                 st += double(a[(max_types + t) * 5 + 1]) * a[(max_types + t) * 5] / 3;
+                cb += a[(2 * max_types + t) * 5 + 1];
+                ct += double(a[(2 * max_types + t) * 5 + 1]) * a[(2 * max_types + t) * 5] / 3;
             }
             context->Unmap(staging[frame % 3], 0);
             TracyPlot("probe view blades", vb);
@@ -1411,6 +1413,8 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
             TracyPlot("probe shadow blades", sb);
             TracyPlot("probe shadow tris", st);
             TracyPlot("probe pages", double(pages_n));
+            TracyPlot("probe card blades", cb);
+            TracyPlot("probe card tris", ct);
         }
     }
 }
