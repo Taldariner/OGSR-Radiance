@@ -1098,7 +1098,7 @@ void DetailGPU::Calc()
     UpdateLut();
 
     // The card distance of a model: its typical blade card_pixels tall on the screen; a model of one quad has no cards
-    const float pixels_per_m = Device.mProject._22 * 0.5f * float(Device.dwHeight) / card_pixels;
+    const float pixels_per_m = Device.mProject._22 * 0.5f * float(Device.dwHeight) / ps_r__grass_probe_card;
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];

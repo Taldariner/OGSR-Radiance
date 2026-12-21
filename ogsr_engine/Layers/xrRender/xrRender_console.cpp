@@ -337,6 +337,8 @@ int ps_r__grass_gpu = 0;
 float ps_r__grass_gpu_near = 30.f;
 float ps_r__grass_gpu_falloff = 2.f;
 float ps_r__grass_gpu_widen = 2.5f;
+float ps_r__grass_probe_card = 8.f;
+int ps_r__grass_probe_mode = 0;
 float ps_r__grass_gpu_fill = 0.f;
 float ps_r__grass_gpu_tint = 0.8f;
 float ps_r__grass_gpu_tint_near = 0.3f;
@@ -777,6 +779,8 @@ void xrRender_initconsole()
     // beyond near the density falls as (near / d)^falloff; the far blades widen as (d / near)^(falloff / 2), up to widen
     CMD4(CCC_Float, "r__grass_gpu_falloff", &ps_r__grass_gpu_falloff, 1.f, 2.f);
     CMD4(CCC_Float, "r__grass_gpu_widen", &ps_r__grass_gpu_widen, 1.f, 8.f);
+    CMD4(CCC_Float, "r__grass_probe_card", &ps_r__grass_probe_card, 1.f, 256.f);
+    CMD4(CCC_Integer, "r__grass_probe_mode", &ps_r__grass_probe_mode, 0, 7);
     // the sparse slots of level.details filled: density d (1 + 4 fill) up to 1, 0 = as the level made them (regenerates the grass)
     CMD4(CCC_Float, "r__grass_gpu_fill", &ps_r__grass_gpu_fill, 0.f, 1.f);
     // the terrain takes the colour of its grass (grass_cover.h): strength beyond 3 x near, strength near

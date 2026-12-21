@@ -177,6 +177,8 @@ extern int ps_r__grass_gpu;
 extern float ps_r__grass_gpu_near;
 extern float ps_r__grass_gpu_falloff;
 extern float ps_r__grass_gpu_widen;
+extern float ps_r__grass_probe_card;
+extern int ps_r__grass_probe_mode;
 extern float ps_r__grass_gpu_fill;
 extern float ps_r__grass_gpu_tint;
 extern float ps_r__grass_gpu_tint_near;
