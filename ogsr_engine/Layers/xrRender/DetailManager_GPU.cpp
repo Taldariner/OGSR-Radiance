@@ -1245,6 +1245,42 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     cmd_list.set_CS_UAV(0, m_list_uav);
     cmd_list.set_CS_UAV(1, m_args_uav);
     cmd_list.Dispatch(pages_n, 1, 1);
+
+    // PROBE (not for merge): the drawn blades and triangles, read back 3 frames late
+    {
+        static ID3D11Buffer* staging[3]{};
+        static u32 frame{};
+        if (!staging[0])
+            for (auto& b : staging)
+            {
+                D3D11_BUFFER_DESC d{};
+                d.ByteWidth = max_lists * args_stride;
+                d.Usage = D3D11_USAGE_STAGING;
+                d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+                HW.pDevice->CreateBuffer(&d, nullptr, &b);
+            }
+        context->CopyResource(staging[frame % 3], m_args);
+        ++frame;
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (frame >= 3 && SUCCEEDED(context->Map(staging[frame % 3], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            const u32* a = static_cast<const u32*>(m.pData);
+            double vb{}, vt{}, sb{}, st{};
+            for (u32 t = 0; t < max_types; ++t)
+            {
+                vb += a[t * 5 + 1];
+                vt += double(a[t * 5 + 1]) * a[t * 5] / 3;
+                sb += a[(max_types + t) * 5 + 1];
+                st += double(a[(max_types + t) * 5 + 1]) * a[(max_types + t) * 5] / 3;
+            }
+            context->Unmap(staging[frame % 3], 0);
+            TracyPlot("probe view blades", vb);
+            TracyPlot("probe view tris", vt);
+            TracyPlot("probe shadow blades", sb);
+            TracyPlot("probe shadow tris", st);
+            TracyPlot("probe pages", double(pages_n));
+        }
+    }
 }
 
 void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
