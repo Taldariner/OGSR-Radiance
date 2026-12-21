@@ -29,13 +29,16 @@ public:
     static constexpr u32 cluster_pages = cluster_ranks / page_blades;
     static constexpr u32 block_side = 8; // clusters per side of a block (64 m), culled first
     static constexpr u32 max_types = 64;
-    static constexpr u32 max_lists = max_types * 2; // per detail model: the view, the sun shadows
+    static constexpr u32 max_lists = max_types * 3; // per detail model: the view, the sun shadows, the cards of the view
     static constexpr u32 max_slot_tris = 1024;
     static constexpr u32 max_gen_tris = 131072; // per frame
     static constexpr u32 max_gen_jobs = 64; // per frame
     static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
     static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
+    // A blade of a model of more than one quad, smaller than this on the screen (its typical height in pixels), is drawn as a card: one quad
+    // facing the camera (deffer_grass_gpu.vs)
+    static constexpr float card_pixels = 8.f;
 
     // The page record of the cull: first rank and the lists it goes to
     static constexpr u32 page_view = 1u << 31, page_shadow = 1u << 30;
@@ -140,7 +143,7 @@ private:
     bool m_jobs_done{true}; // m_jobs dispatched by Prepare; else kept for the next frame (no Prepare in a frame Render skips)
     xr_vector<SlotIn> m_gen_slots;
     xr_vector<TriIn> m_gen_tris;
-    u32 m_type_count[max_lists]{}; // list capacity per detail model: the view, then the sun shadows
+    u32 m_type_count[max_lists]{}; // list capacity per detail model: the view, the sun shadows, the cards of the view
     u32 m_type_base[max_lists]{};
     u32 m_list_size{};
 
@@ -212,6 +215,12 @@ private:
 
     ref_cs m_cs_gen, m_cs_cull, m_cs_tiles;
 
+    // The cards: a quad per detail model (4 vertices from 4 * model), its texture across it; drawn beyond m_card_d2
+    ID3D11Buffer* m_card_vb{};
+    ID3D11Buffer* m_card_ib{};
+    ref_geom m_card_geom;
+    float m_card_d2[max_types]{}; // squared distance (Calc)
+
     // The grass cover of the terrain (grass_cover.h): a texel per detail slot, the colour of its grass and how much ground it covers
     ID3D11Texture2D* m_cover{};
     ID3D11UnorderedAccessView* m_cover_uav{};
@@ -226,6 +235,7 @@ private:
     bool m_cover_dirty{true}, m_cover_ready{};
 
     void FillHoles();
+    bool CreateCards();
     void LoadClusters();
     void CreateCover();
     void BuildCover(CBackend& cmd_list);

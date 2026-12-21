@@ -15,7 +15,8 @@ uniform float4 grass_cover_params;
 cbuffer grass_gpu_draw
 {
     float4 gg_draw; // list base, list capacity, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_draw_misc; // no waving, 1 / r__grass_gpu_near, widening limit (r__grass_gpu_widen), falloff / 2
+    float4 gg_draw_misc; // flags (1: no waving, 2: cards, the far blades as one quad facing the camera), 1 / r__grass_gpu_near, widening limit
+                         // (r__grass_gpu_widen), falloff / 2
     float4 gg_draw_eye; // the camera of the cull, widening of the density scale (fewer blades when the pool is short: 1 / sqrt(scale))
     float4 gg_light; // shadow of a light: its position, squared range (w <= 0: no light)
 }
@@ -55,20 +56,33 @@ v2p_grass_gpu main(v_grass_gpu v)
     if (v.iid >= (uint)gg_draw.y || (gg_light.w > 0 && dot(to_light, to_light) > gg_light.w))
         scale = 0;
 
-    // The frame of CDetailManager::cache_Decompress: up = the ground normal when aligned (ssfx_terrain_grass_align), a random yaw around it
+    // The frame of CDetailManager::cache_Decompress: up = the ground normal when aligned (ssfx_terrain_grass_align), a random yaw around it;
+    // a card faces the camera
+    const uint flags = (uint)gg_draw_misc.x;
     const float3 n = gg_unpack_normal(b.b);
     const float3 J = grass_align ? n : float3(0, 1, 0);
-    const float3 T0 = abs(J.x) >= abs(J.y) ? float3(-J.z, 0, J.x) * rsqrt(J.x * J.x + J.z * J.z) : float3(0, J.z, -J.y) * rsqrt(J.y * J.y + J.z * J.z);
-    const float3 B0 = cross(T0, J);
-
-    float s, c;
-    sincos(gg_blade_yaw(b), s, c);
+    const float3 to_eye = gg_draw_eye.xyz - b.pos;
+    float3 X, Z;
+    if (flags & 2)
+    {
+        Z = normalize(to_eye - J * dot(to_eye, J));
+        X = cross(J, Z);
+    }
+    else
+    {
+        const float3 T0 = abs(J.x) >= abs(J.y) ? float3(-J.z, 0, J.x) * rsqrt(J.x * J.x + J.z * J.z) : float3(0, J.z, -J.y) * rsqrt(J.y * J.y + J.z * J.z);
+        const float3 B0 = cross(T0, J);
+        float s, c;
+        sincos(gg_blade_yaw(b), s, c);
+        X = c * T0 - s * B0;
+        Z = s * T0 + c * B0;
+    }
     // Beyond r__grass_gpu_near a blade stands for (d / near)^falloff cells: wider by its square root (up to the limit), the cover does
     // not fade with the thinning
-    const float d = distance(b.pos, gg_draw_eye.xyz);
+    const float d = length(to_eye);
     const float widen = clamp(pow(max(d * gg_draw_misc.y, 1.0), gg_draw_misc.w), 1.0, gg_draw_misc.z) * max(gg_draw_eye.w, 1.0);
-    const float3 I = (c * T0 - s * B0) * (scale * widen);
-    const float3 K = (s * T0 + c * B0) * (scale * widen);
+    const float3 I = X * (scale * widen);
+    const float3 K = Z * (scale * widen);
     const float3 Js = J * scale;
 
     const float3x4 m_xform = float3x4(
@@ -76,7 +90,7 @@ v2p_grass_gpu main(v_grass_gpu v)
         float4(I.y, Js.y, K.y, b.pos.y),
         float4(I.z, Js.z, K.z, b.pos.z));
 
-    const v2p_grass g = grass_vs(m_xform, v.pos, v.misc, gg_blade_hemi(b), 1.0, gg_draw_misc.x == 0, n);
+    const v2p_grass g = grass_vs(m_xform, v.pos, v.misc, gg_blade_hemi(b), 1.0, !(flags & 1), n);
 
     v2p_grass_gpu O;
     O.tcdh = g.tcdh;

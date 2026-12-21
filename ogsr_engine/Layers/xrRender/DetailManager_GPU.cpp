@@ -122,7 +122,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
         }
     }
 
-    if (!CreateResources() || !EnsureList(65536) || !EnsurePages(4096))
+    if (!CreateResources() || !CreateCards() || !EnsureList(65536) || !EnsurePages(4096))
     {
         Msg("! [%s] the GPU resources failed: the CPU grass", __FUNCTION__);
         return;
@@ -174,6 +174,9 @@ DetailGPU::~DetailGPU()
     _RELEASE(m_tiles_srv);
     _RELEASE(m_tiles_uav);
     _RELEASE(m_tiles);
+    m_card_geom.destroy();
+    _RELEASE(m_card_vb);
+    _RELEASE(m_card_ib);
     _RELEASE(m_pages_srv);
     _RELEASE(m_pages);
     _RELEASE(m_slots_in_srv);
@@ -198,6 +201,67 @@ bool DetailGPU::CreateResources()
     m_tris_in_srv = create_srv(m_tris_in, max_gen_tris);
 
     return m_args_uav && m_slots_in_srv && m_tris_in_srv;
+}
+
+bool DetailGPU::CreateCards()
+{
+    struct Vertex // CDetail::LoadGeom
+    {
+        float x, y, z, u, v, frac;
+    };
+    Vertex vertices[max_types * 4]{};
+    for (u32 t = 0; t < m_dm.objects.size(); ++t)
+    {
+        const CDetail& object = m_dm.objects[t];
+        const Fbox& bb = object.bv_bb;
+        float u0 = 1.f, u1 = 0.f, v0 = 1.f, v1 = 0.f, v_top{}, y_top = -flt_max;
+        for (u32 v = 0; v < object.number_vertices; ++v)
+        {
+            const auto& vertex = object.vertices[v];
+            u0 = std::min(u0, vertex.u);
+            u1 = std::max(u1, vertex.u);
+            v0 = std::min(v0, vertex.v);
+            v1 = std::max(v1, vertex.v);
+            if (vertex.P.y > y_top)
+            {
+                y_top = vertex.P.y;
+                v_top = vertex.v;
+            }
+        }
+        // The top of the texture where the model is the highest
+        const bool flip = v_top - v0 > v1 - v_top;
+        const float vt = flip ? v1 : v0, vb = flip ? v0 : v1;
+        const float h = bb.max.y - bb.min.y, w = 0.5f * std::max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
+        const float ft = h > 0.f ? bb.max.y / h : 0.f, fb = h > 0.f ? bb.min.y / h : 0.f;
+        Vertex* q = vertices + t * 4;
+        q[0] = {-w, bb.max.y, 0.f, u0, vt, ft};
+        q[1] = {w, bb.max.y, 0.f, u1, vt, ft};
+        q[2] = {-w, bb.min.y, 0.f, u0, vb, fb};
+        q[3] = {w, bb.min.y, 0.f, u1, vb, fb};
+    }
+    constexpr u16 indices[6]{0, 1, 2, 2, 1, 3};
+
+    D3D11_BUFFER_DESC desc{};
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    D3D11_SUBRESOURCE_DATA data{};
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    desc.ByteWidth = sizeof vertices;
+    data.pSysMem = vertices;
+    HW.pDevice->CreateBuffer(&desc, &data, &m_card_vb);
+    desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    desc.ByteWidth = sizeof indices;
+    data.pSysMem = indices;
+    HW.pDevice->CreateBuffer(&desc, &data, &m_card_ib);
+    if (!m_card_vb || !m_card_ib)
+        return false;
+
+    static constexpr D3DVERTEXELEMENT9 decl[]{
+        {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+        {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+        D3DDECL_END(),
+    };
+    m_card_geom.create(decl, m_card_vb, m_card_ib);
+    return true;
 }
 
 // The pool grows (from the worker thread, before any pass of the frame records a draw): the new pages are free, the old pool is copied
@@ -921,6 +985,15 @@ void DetailGPU::Calc()
     m_shadow_radius = std::min(ShadowRadius(), R);
     UpdateLut();
 
+    // The card distance of a model: its typical blade card_pixels tall on the screen; a model of one quad has no cards
+    const float pixels_per_m = Device.mProject._22 * 0.5f * float(Device.dwHeight) / card_pixels;
+    for (u32 t = 0; t < m_dm.objects.size(); ++t)
+    {
+        const CDetail& object = m_dm.objects[t];
+        const float scale = (object.m_fMinScale * 0.5f + object.m_fMaxScale * 0.9f) * 0.5f * ps_current_detail_scale;
+        m_card_d2[t] = object.number_indices > 6 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
+    }
+
     FitPool(R);
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping
     m_scale += (m_scale_target - m_scale) * 0.1f;
@@ -1093,7 +1166,13 @@ void DetailGPU::Calc()
         {
             const u32 t = std::countr_zero(m);
             if (v.lists & page_view)
-                m_type_count[t] += pages * page_blades;
+            {
+                // The nearest point of the cluster and its farthest (v.d + the diameter) against the card distance
+                if (_sqr(v.d) <= m_card_d2[t])
+                    m_type_count[t] += pages * page_blades;
+                if (_sqr(v.d + 2.f * C.vis.sphere.R) > m_card_d2[t])
+                    m_type_count[2 * max_types + t] += pages * page_blades;
+            }
             if (v.lists & page_shadow)
                 m_type_count[max_types + t] += pages * page_blades;
         }
@@ -1205,6 +1284,8 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     {
         args[t * 5] = m_dm.objects[t].number_indices;
         args[(max_types + t) * 5] = m_dm.objects[t].number_indices;
+        args[(2 * max_types + t) * 5] = 6; // the card quad, its 4 vertices from 4 * t
+        args[(2 * max_types + t) * 5 + 3] = 4 * t;
     }
     context->UpdateSubresource(m_args, 0, nullptr, args, 0, 0);
 
@@ -1274,7 +1355,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_CS_UAV(0, m_tiles_uav);
     cmd_list.Dispatch(tiles_w, tiles_h, 1);
 
-    static const shared_str c_planes{"gg_planes"}, c_types{"gg_types"}, c_lists{"gg_lists"}, c_cabin{"gg_cabin"};
+    static const shared_str c_planes{"gg_planes"}, c_types{"gg_types"}, c_lists{"gg_lists"}, c_cards{"gg_cards"}, c_cabin{"gg_cabin"};
     cmd_list.set_CS(m_cs_cull);
     cmd_list.set_Constants(&m_cs_cull->constants);
     cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
@@ -1288,6 +1369,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, sizeof lists);
+    cmd_list.set_ConstantDirect(c_cards, m_card_d2, sizeof m_card_d2);
     cmd_list.set_ConstantDirect(c_cabin, cabin, sizeof cabin);
     cmd_list.set_CS_SRV(0, m_pool_srv);
     cmd_list.set_CS_SRV(1, m_pages_srv);
@@ -1302,17 +1384,20 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     ZoneScoped;
     PIX_EVENT_CTX(cmd_list, DetailGPU_Render);
 
-    // The sun shadows: their own lists (around the camera); the view and the lights: the view lists
-    const u32 list_first = shadows && !L ? max_types : 0;
+    // The sun shadows: their own lists (around the camera); the view and the lights: the view lists, then the cards
+    const bool sun = shadows && !L;
 
     Fvector4 light_sphere{};
     if (L)
         light_sphere.set(L->position.x, L->position.y, L->position.z, _sqr(L->range) * 1.05f);
 
+    const u32 types = u32(m_dm.objects.size());
     const SPass* last_pass{};
-    for (u32 t = 0; t < m_dm.objects.size(); ++t)
+    for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
     {
-        const u32 list = list_first + t;
+        const bool cards = i >= types;
+        const u32 t = cards ? i - types : i;
+        const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
         if (!m_type_count[list])
             continue;
 
@@ -1325,13 +1410,13 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
 
         cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", object.m_Flags.is(DO_NO_WAVING) ? 1.f : 0.f, 1.f / ps_r__grass_gpu_near, ps_r__grass_gpu_widen,
-                       ps_r__grass_gpu_falloff * 0.5f);
+        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
+                       ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
         // Fewer blades by the density scale: wider by its square root, the same ground covered
         cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
         cmd_list.set_c("gg_light", light_sphere);
 
-        cmd_list.set_Geometry(object.GeomGPU);
+        cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
         cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
         cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
         cmd_list.RenderIndirect(m_args, list * args_stride);

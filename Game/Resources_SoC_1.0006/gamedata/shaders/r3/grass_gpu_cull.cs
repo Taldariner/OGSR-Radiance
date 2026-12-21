@@ -3,8 +3,8 @@
 //   Density: a blade is drawn while its rank fraction is below the threshold at its distance: the near fraction up to D0, then
 //   (D0 / d)^2, to 0 at the radius. Near its own threshold (of the curve without the near cap, so the blades within D0 keep their size)
 //   a blade shrinks to 0: blades never pop.
-//   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs)
-//   and the sun shadows (pages of the clusters around the camera, seen or not; the blades shrink to 0 towards the shadow radius, so their
+//   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs;
+//   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters around the camera, seen or not; the blades shrink to 0 towards the shadow radius, so their
 //   shadows never pop either).
 
 #include "grass_gpu.h"
@@ -20,7 +20,8 @@ cbuffer grass_gpu_cull
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_lists[128]; // the view list, then the sun shadow list per detail model: base, capacity
+    float4 gg_lists[192]; // per detail model the view list, then the sun shadow list, then the view list of cards: base, capacity
+    float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
     float4 gg_cabin[4]; // the car the actor drives (VEHICLE_CABIN): world to box, 3 rows; half sizes, w > 0: active
 }
 
@@ -41,7 +42,7 @@ float gg_threshold(const float d2)
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
 #define GG_SWAY_MARGIN 1.5
 
-#define GG_LISTS 128
+#define GG_LISTS 192
 
 // Blades per list in the group, then one atomic per list to the instance count instead of one per blade
 groupshared uint gs_count[GG_LISTS];
@@ -116,9 +117,11 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         size_shadow = (uint)round(float(size_q) * saturate((gg_shadow.x - length(to.xz)) * gg_shadow.y));
     const bool shadow = size_shadow > 0;
 
+    const uint view_list = dot(to, to) > gg_cards[type >> 2][type & 3] ? 128 + type : type;
+
     uint local_view = 0, local_shadow = 0;
     if (view)
-        InterlockedAdd(gs_count[type], 1, local_view);
+        InterlockedAdd(gs_count[view_list], 1, local_view);
     if (shadow)
         InterlockedAdd(gs_count[64 + type], 1, local_shadow);
     GroupMemoryBarrierWithGroupSync();
@@ -130,8 +133,8 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
 
     if (view)
     {
-        const uint slot = gs_first[type] + local_view;
-        const float2 list = gg_lists[type].xy;
+        const uint slot = gs_first[view_list] + local_view;
+        const float2 list = gg_lists[view_list].xy;
         if (slot < (uint)list.y)
             gg_list[(uint)list.x + slot] = index | (size_q << 22);
     }
