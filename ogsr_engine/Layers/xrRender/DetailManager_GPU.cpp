@@ -15,6 +15,8 @@ namespace grass_probe
 constexpr u32 N = 4;
 ID3D11Query *disjoint[N]{}, *stamps[N][5]{};
 ID3D11Buffer* args[N]{};
+ID3D11Query *pstats[N][2]{}, *occl[N][2]{};
+double ia[2]{}, vsi[2]{}, cin[2]{}, cpr[2]{}, psi[2]{}, occ[2]{};
 bool used[N]{}, counted[N]{};
 u32 frame{}, frames{};
 double cull{}, view{}, depth{}, calc{}, vb{}, vt{}, cb{}, ct{}, sb{}, st{};
@@ -47,6 +49,12 @@ void begin(ID3D11DeviceContext* c)
             for (auto& s : stamps[i])
                 HW.pDevice->CreateQuery(&t, &s);
             HW.pDevice->CreateBuffer(&d, nullptr, &args[i]);
+            D3D11_QUERY_DESC ps{D3D11_QUERY_PIPELINE_STATISTICS, 0}, oc{D3D11_QUERY_OCCLUSION, 0};
+            for (u32 p = 0; p < 2; ++p)
+            {
+                HW.pDevice->CreateQuery(&ps, &pstats[i][p]);
+                HW.pDevice->CreateQuery(&oc, &occl[i][p]);
+            }
         }
     }
     const double dt = frame_timer.GetElapsed_sec() * 1000.0;
@@ -61,6 +69,10 @@ void begin(ID3D11DeviceContext* c)
         bool ok = c->GetData(disjoint[f], &dj, sizeof dj, 0) == S_OK && !dj.Disjoint;
         for (u32 k = 0; ok && k < 5; ++k)
             ok = c->GetData(stamps[f][k], &ts[k], sizeof ts[k], 0) == S_OK;
+        D3D11_QUERY_DATA_PIPELINE_STATISTICS qs[2]{};
+        u64 qo[2]{};
+        for (u32 p = 0; ok && p < 2; ++p)
+            ok = c->GetData(pstats[f][p], &qs[p], sizeof qs[p], 0) == S_OK && c->GetData(occl[f][p], &qo[p], sizeof qo[p], 0) == S_OK;
         D3D11_MAPPED_SUBRESOURCE m{};
         if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
         {
@@ -83,11 +95,26 @@ void begin(ID3D11DeviceContext* c)
             cull += double(ts[1] - ts[0]) * k;
             view += double(ts[3] - ts[2]) * k;
             depth += double(ts[4] - ts[2]) * k;
+            for (u32 p = 0; p < 2; ++p)
+            {
+                ia[p] += double(qs[p].IAVertices);
+                vsi[p] += double(qs[p].VSInvocations);
+                cin[p] += double(qs[p].CInvocations);
+                cpr[p] += double(qs[p].CPrimitives);
+                psi[p] += double(qs[p].PSInvocations);
+                occ[p] += double(qo[p]);
+            }
             if (++frames == 60)
             {
                 Msg("* [grass probe] gpu cull %.3f view %.3f depth %.3f ms | cpu calc %.3f max %.3f fit %.3f trim %.3f loop %.3f sort %.3f ms | view blades %.0f tris %.0f | cards %.0f tris %.0f | shadow blades %.0f tris %.0f",
                     cull / frames, view / frames, depth / frames, calc / frames, calc_max, fit / frames, trim / frames, loop / frames, sort / frames, vb / frames,
                     vt / frames, cb / frames, ct / frames, sb / frames, st / frames);
+                for (u32 p = 0; p < 2; ++p)
+                {
+                    Msg("* [grass stats] pass %u ia verts %.0f vs inv %.0f clip in %.0f prims out %.0f ps inv %.0f samples passed %.0f", p, ia[p] / frames,
+                        vsi[p] / frames, cin[p] / frames, cpr[p] / frames, psi[p] / frames, occ[p] / frames);
+                    ia[p] = vsi[p] = cin[p] = cpr[p] = psi[p] = occ[p] = 0;
+                }
                 frames = 0;
                 cull = view = depth = calc = fit = trim = loop = sort = calc_max = vb = vt = cb = ct = sb = st = 0;
             }
@@ -1528,6 +1555,11 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     {
         const bool gbuffer = pass_i == 1;
         const SPass* last_pass{};
+        if (!shadows && grass_probe::used[grass_probe::frame % grass_probe::N])
+        {
+            probe_ctx->Begin(grass_probe::pstats[grass_probe::frame % grass_probe::N][pass_i]);
+            probe_ctx->Begin(grass_probe::occl[grass_probe::frame % grass_probe::N][pass_i]);
+        }
         for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
         {
             const bool cards = i >= types;
@@ -1560,6 +1592,11 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
             cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
             cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
             cmd_list.RenderIndirect(m_args, list * args_stride);
+        }
+        if (!shadows && grass_probe::used[grass_probe::frame % grass_probe::N])
+        {
+            probe_ctx->End(grass_probe::pstats[grass_probe::frame % grass_probe::N][pass_i]);
+            probe_ctx->End(grass_probe::occl[grass_probe::frame % grass_probe::N][pass_i]);
         }
         // The override is not left to a pass of the same state
         if (gbuffer)
