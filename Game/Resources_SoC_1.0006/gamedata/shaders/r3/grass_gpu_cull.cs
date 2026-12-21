@@ -4,8 +4,8 @@
 //   (D0 / d)^2, to 0 at the radius. Near its own threshold (of the curve without the near cap, so the blades within D0 keep their size)
 //   a blade shrinks to 0: blades never pop.
 //   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs;
-//   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters around the camera, seen or not; the blades shrink to 0 towards the shadow radius, so their
-//   shadows never pop either).
+//   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters around the camera,
+//   seen or not; the blades shrink to 0 towards the shadow radius, so their shadows never pop either).
 
 #include "grass_gpu.h"
 
@@ -16,7 +16,7 @@ cbuffer grass_gpu_cull
 {
     float4 gg_eye; // camera position, detail models
     float4 gg_planes[6]; // view frustum: outside where dot(n, p) + d > r
-    float4 gg_thin; // rank fraction drawn near, the near distance^2 (DetailGPU::Threshold), radius, 1 / fade width at the radius
+    float4 gg_thin; // rank fraction drawn near, it times the near distance^2 (DetailGPU::Threshold), radius, 1 / fade width at the radius
     float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), 1 / the near distance, -
     float4x4 gg_vp; // the view-projection of the frame
     float4 gg_occ; // tiles in x, in y, -, -
@@ -39,7 +39,7 @@ RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args
 // The rank fraction at a distance without the near cap: (near / d)^2
 float gg_threshold(const float d2, const float d)
 {
-    return gg_thin.x * gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - d) * gg_thin.w);
+    return gg_thin.y / max(d2, 0.0001) * saturate((gg_thin.z - d) * gg_thin.w);
 }
 
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker

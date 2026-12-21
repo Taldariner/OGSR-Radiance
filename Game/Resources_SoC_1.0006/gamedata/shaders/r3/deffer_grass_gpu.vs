@@ -102,13 +102,10 @@ v2p_grass_gpu main(v_grass_gpu v)
     O.hpos_curr = g.hpos_curr;
     O.hpos_old = g.hpos_old;
 
-    // As the terrain: from the near distance (DetailGPU) the colour of the cover ramps in (r__grass_gpu_tint)
-    O.cover = 0;
-    if (grass_cover_params.x > 0)
-    {
+    // As the terrain (grass_cover.h): the colour of the cover as much as the distance thins the blades out
+    O.cover = float4(0, 0, 0, grass_cover_params.x * saturate(1.0 - grass_cover_params.y / (d * d)));
+    if (O.cover.a > 0)
         O.cover.rgb = s_grass_cover.SampleLevel(smp_linear, b.pos.xz * grass_cover_uv.xy + grass_cover_uv.zw, 0).rgb;
-        O.cover.a = grass_cover_params.x * saturate((d - grass_cover_params.y) * grass_cover_params.z);
-    }
 #endif
     return O;
 }

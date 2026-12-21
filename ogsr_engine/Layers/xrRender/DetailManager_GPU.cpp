@@ -94,8 +94,7 @@ bool replace_structured(const u32 elements, const u32 stride, const D3D11_USAGE 
     srv = s;
     if (uav)
     {
-        if (*uav)
-            (*uav)->Release();
+        _RELEASE(*uav);
         *uav = u;
     }
     if (old)
@@ -120,6 +119,9 @@ float distance_to_far(const Fvector& P, const Fbox& B)
     const float dx = std::max(P.x - B.min.x, B.max.x - P.x), dy = std::max(P.y - B.min.y, B.max.y - P.y), dz = std::max(P.z - B.min.z, B.max.z - P.z);
     return _sqrt(dx * dx + dy * dy + dz * dz);
 }
+
+// Pages of a cluster for a fraction of its ranks
+u32 pages_of(const float fraction) { return std::min(DetailGPU::cluster_pages, u32(std::ceil(fraction * DetailGPU::cluster_pages))); }
 
 bool slot_empty(const DetailSlot& S)
 {
@@ -368,12 +370,12 @@ void DetailGPU::FillHoles()
             float y_lo = flt_max, y_hi = -flt_max;
             for (u32 n = 0; n < 8; ++n)
             {
-                DetailSlot S = level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                const DetailSlot& S = level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
                 if (slot_empty(S))
                     continue;
                 ++neighbours;
                 if (!from)
-                    from = &level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                    from = &S;
                 y_lo = std::min(y_lo, S.r_ybase());
                 y_hi = std::max(y_hi, S.r_ybase() + S.r_yheight());
             }
@@ -395,12 +397,10 @@ void DetailGPU::LoadClusters()
     const DetailHeader& H = m_dm.dtH;
     m_cx = (H.size_x + cluster_side - 1) / cluster_side;
     m_cz = (H.size_z + cluster_side - 1) / cluster_side;
-    m_clusters.clear();
     m_clusters.resize(m_cx * m_cz);
 
     m_bx = (m_cx + block_side - 1) / block_side;
     m_bz = (m_cz + block_side - 1) / block_side;
-    m_blocks.clear();
     m_blocks.resize(m_bx * m_bz);
     for (Block& B : m_blocks)
         B.vis.clear();
@@ -420,7 +420,7 @@ void DetailGPU::LoadClusters()
                     if (db_x >= H.size_x || db_z >= H.size_z)
                         continue;
 
-                    DetailSlot& S = m_slots[db_z * H.size_x + db_x];
+                    const DetailSlot& S = m_slots[db_z * H.size_x + db_x];
                     if (slot_empty(S))
                         continue;
 
@@ -531,6 +531,7 @@ void DetailGPU::CreateCover()
 
     m_cover_tex = DEV->_CreateTexture("$user$grass_cover");
     m_cover_tex->surface_set(m_cover);
+    g_grass_cover[0].set(0.5f / float(H.size_x), 0.5f / float(H.size_z), float(H.offs_x) / float(H.size_x), float(H.offs_z) / float(H.size_z));
 }
 
 // The colours of the detail models (their textures are loaded once they are drawn: until then, the next frame), then the cover
@@ -639,11 +640,10 @@ void DetailGPU::FitPool(const float R)
         return;
     m_fit_phase = 0;
 
-    const float pages_per_t = float(cluster_ranks / page_blades);
     const auto pages_at = [&](const float d0) {
         u64 n{};
         for (const float d : m_fit_d)
-            n += std::min(cluster_pages, u32(std::ceil(Threshold(d, d0) * pages_per_t)));
+            n += pages_of(Threshold(d, d0));
         return n;
     };
 
@@ -678,17 +678,11 @@ void DetailGPU::FitPool(const float R)
     }
 }
 
-u32 DetailGPU::PagesNeeded(const float dist) const
-{
-    const float T = Threshold(dist, m_near);
-    if (T <= 0.f)
-        return 0;
-    return std::min(cluster_pages, u32(std::ceil(T * cluster_ranks / page_blades)));
-}
+u32 DetailGPU::PagesNeeded(const float dist) const { return pages_of(Threshold(dist, m_near)); }
 
-// The radius of the blades in the sun shadows: half the size of the last cascade with grass (render_sun::render_cascade)
 u32 DetailGPU::PagesAhead(const float dist) const { return PagesNeeded(std::max(dist - gen_ahead, 0.f)); }
 
+// The radius of the blades in the sun shadows: half the size of the last cascade with grass (render_sun::render_cascade)
 float DetailGPU::ShadowRadius() const
 {
     if (!ps_r2_ls_flags.test(R2FLAG_SUN_DETAILS))
@@ -1001,7 +995,7 @@ void DetailGPU::Calc()
                     for (u32 cx = u32(bx) * block_side; cx < cx_end; ++cx)
                     {
                         const u32 id = cz * m_cx + cx;
-                        Cluster& C = m_clusters[id];
+                        const Cluster& C = m_clusters[id];
                         if (!C.types)
                             continue;
 
@@ -1163,14 +1157,9 @@ void DetailGPU::Prepare(CBackend& cmd_list)
     cmd_list.SRVSManager.SetVSResource(vs_list_slot, nullptr);
     cmd_list.SRVSManager.Apply(cmd_list.context_id);
 
-    // The grass cover of the terrain: once (and when the fill changes); its parameters for the terrain shaders of the frame
+    // The grass cover of the terrain: once (and when the fill changes); its strength and the near distance for the shaders of the frame
     BuildCover(cmd_list);
-    {
-        const DetailHeader& H = m_dm.dtH;
-        const float D0 = std::max(m_near, 1.f);
-        g_grass_cover[0].set(0.5f / float(H.size_x), 0.5f / float(H.size_z), float(H.offs_x) / float(H.size_x), float(H.offs_z) / float(H.size_z));
-        g_grass_cover[1].set(m_cover_ready ? ps_r__grass_gpu_tint : 0.f, D0, 1.f / (2.f * D0), ps_r__grass_gpu_tint_near);
-    }
+    g_grass_cover[1].set(m_cover_ready ? ps_r__grass_gpu_tint : 0.f, _sqr(m_near), 0.f, 0.f);
 
     // The pool grew: its blades into the new one, before the jobs write the new pages
     if (m_pool_old)
@@ -1301,7 +1290,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_Constants(&m_cs_cull->constants);
     cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, float(m_dm.objects.size()));
     cmd_list.set_ConstantDirect(c_planes, m_planes, sizeof m_planes);
-    cmd_list.set_c("gg_thin", m_near_fraction, _sqr(m_near), m_radius, m_fade_inv);
+    cmd_list.set_c("gg_thin", m_near_fraction, m_near_fraction * _sqr(m_near), m_radius, m_fade_inv);
     cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, 1.f / std::max(m_near, 1.f), 0.f);
     const Fmatrix& P = Device.mProject;
     cmd_list.set_c("gg_vp", Device.mFullTransform);
