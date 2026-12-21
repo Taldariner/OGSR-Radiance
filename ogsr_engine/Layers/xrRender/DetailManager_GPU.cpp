@@ -16,7 +16,7 @@ Fvector4 g_grass_cover[2]{}; // grass_cover.h: uv of the world xz, parameters (B
 namespace
 {
 constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above the grass VS textures
-constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; grows by a half when short, up to DetailGPU::max_pool_pages
+constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
@@ -72,6 +72,38 @@ ID3D11UnorderedAccessView* create_uav(ID3D11Buffer* buffer, const u32 elements, 
     if (!buffer || FAILED(HW.pDevice->CreateUnorderedAccessView(buffer, &desc, &uav)))
         return nullptr;
     return uav;
+}
+
+// A structured buffer and its views in place of the old ones (no UAV when uav is null; the old buffer kept in *old when given): all of them
+// or none
+bool replace_structured(const u32 elements, const u32 stride, const D3D11_USAGE usage, LPCSTR name, ID3D11Buffer*& buffer, ID3D11ShaderResourceView*& srv,
+                        ID3D11UnorderedAccessView** uav, ID3D11Buffer** old = nullptr)
+{
+    ID3D11Buffer* b = create_buffer(elements * stride, D3D11_BIND_SHADER_RESOURCE | (uav ? D3D11_BIND_UNORDERED_ACCESS : 0), usage,
+                                    D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, stride, name);
+    ID3D11ShaderResourceView* s = create_srv(b, elements);
+    ID3D11UnorderedAccessView* u = uav && s ? create_uav(b, elements, false) : nullptr;
+    if (!s || (uav && !u))
+    {
+        _RELEASE(s);
+        _RELEASE(b);
+        return false;
+    }
+
+    _RELEASE(srv);
+    srv = s;
+    if (uav)
+    {
+        if (*uav)
+            (*uav)->Release();
+        *uav = u;
+    }
+    if (old)
+        *old = buffer;
+    else
+        _RELEASE(buffer);
+    buffer = b;
+    return true;
 }
 
 float distance_to_box(const Fvector& P, const Fbox& B)
@@ -281,26 +313,8 @@ bool DetailGPU::CreateCards()
 bool DetailGPU::GrowPool(const u32 pages)
 {
     VERIFY(!m_pool_old && pages > m_pool_pages && pages <= max_pool_pages);
-
-    const u32 blades = pages * page_blades;
-    ID3D11Buffer* pool = create_buffer(blades * sizeof(Blade), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
-                                       D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(Blade), "grass pool");
-    ID3D11ShaderResourceView* srv = create_srv(pool, blades);
-    ID3D11UnorderedAccessView* uav = create_uav(pool, blades, false);
-    if (!srv || !uav)
-    {
-        _RELEASE(srv);
-        _RELEASE(uav);
-        _RELEASE(pool);
+    if (!replace_structured(pages * page_blades, sizeof(Blade), D3D11_USAGE_DEFAULT, "grass pool", m_pool, m_pool_srv, &m_pool_uav, &m_pool_old))
         return false;
-    }
-
-    _RELEASE(m_pool_srv);
-    _RELEASE(m_pool_uav);
-    m_pool_old = m_pool; // nullptr: the first pool
-    m_pool = pool;
-    m_pool_srv = srv;
-    m_pool_uav = uav;
 
     // Taken from the back: the lowest new page first
     m_free_pages.reserve(pages);
@@ -315,26 +329,9 @@ bool DetailGPU::EnsureList(const u32 size)
 {
     if (size <= m_list_capacity)
         return true;
-
     const u32 capacity = std::max(size * 2, 1u << 20); // grown rarely: a new buffer in a frame is a hitch
-    ID3D11Buffer* list = create_buffer(capacity * sizeof(u32), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
-                                       D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(u32), "grass list");
-    ID3D11ShaderResourceView* srv = create_srv(list, capacity);
-    ID3D11UnorderedAccessView* uav = create_uav(list, capacity, false);
-    if (!srv || !uav)
-    {
-        _RELEASE(srv);
-        _RELEASE(uav);
-        _RELEASE(list);
+    if (!replace_structured(capacity, sizeof(u32), D3D11_USAGE_DEFAULT, "grass list", m_list, m_list_srv, &m_list_uav))
         return false;
-    }
-
-    _RELEASE(m_list_srv);
-    _RELEASE(m_list_uav);
-    _RELEASE(m_list);
-    m_list = list;
-    m_list_srv = srv;
-    m_list_uav = uav;
     m_list_capacity = capacity;
     return true;
 }
@@ -343,21 +340,9 @@ bool DetailGPU::EnsurePages(const u32 pairs)
 {
     if (pairs <= m_pages_capacity)
         return true;
-
     const u32 capacity = std::max(pairs * 2, 65536u);
-    ID3D11Buffer* pages = create_buffer(capacity * 2 * sizeof(u32), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 2 * sizeof(u32),
-                                        "grass pages");
-    ID3D11ShaderResourceView* srv = create_srv(pages, capacity);
-    if (!srv)
-    {
-        _RELEASE(pages);
+    if (!replace_structured(capacity, 2 * sizeof(u32), D3D11_USAGE_DYNAMIC, "grass pages", m_pages, m_pages_srv, nullptr))
         return false;
-    }
-
-    _RELEASE(m_pages_srv);
-    _RELEASE(m_pages);
-    m_pages = pages;
-    m_pages_srv = srv;
     m_pages_capacity = capacity;
     return true;
 }
@@ -744,8 +729,8 @@ void DetailGPU::FreeAll()
 // Free the far clusters, trim the ones over their need by a half (against back and forth; exactly when the pool is short)
 void DetailGPU::TrimResidents(const float R)
 {
-    // The pool at its limit and nearly full: no slack, the pages go to the clusters short of them
-    const bool pressed = m_pool_pages >= m_pool_limit && m_free_pages.size() < cluster_pages * 4;
+    // The pool nearly full: no slack, the pages go to the clusters short of them
+    const bool pressed = m_free_pages.size() < cluster_pages * 4;
     // A round once the needs changed (the camera moved by a quarter of a cluster, the density), at once when pressed;
     // a part of the residents per frame: all of them in 8 frames, 4 when pressed
     if (m_trim_cursor >= m_residents.size())
@@ -772,32 +757,6 @@ void DetailGPU::TrimResidents(const float R)
             continue;
         }
         ++m_trim_cursor;
-    }
-}
-
-// The nearest grass first, always: the pages of the clusters farther than dist (by a cluster, against back and forth), their last ranks
-// (the far ones thin out, never empty at once), for a cluster that can't get them from the full pool
-void DetailGPU::StealPages(const float dist, const u32 count)
-{
-    if (m_steal.empty())
-    {
-        for (u32 i = 0; i < m_residents.size(); ++i)
-            m_steal.emplace_back(distance_to_box(m_eye, m_clusters[m_residents[i].cluster].box), i);
-        std::sort(m_steal.begin(), m_steal.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    }
-
-    u32 got{};
-    for (const auto& [d, index] : m_steal)
-    {
-        if (got >= count || d <= dist + cluster_size)
-            break;
-        Resident& r = m_residents[index];
-        // Not the pages a job of this frame writes
-        if (std::any_of(m_jobs.begin(), m_jobs.end(), [&](const Job& j) { return j.cluster == r.cluster; }))
-            continue;
-        const u32 take = std::min(r.pages_n, count - got);
-        FreePages(r, r.pages_n - take);
-        got += take;
     }
 }
 
@@ -916,10 +875,10 @@ bool DetailGPU::AddJob(const Ground& g, Resident& r, const u32 pages_to)
 {
     if (m_free_pages.empty())
     {
-        if (m_pool_pages >= m_pool_limit && !m_pool_full_logged)
+        if (!m_pool_full_logged)
         {
             m_pool_full_logged = true;
-            Msg("! [%s] the grass pool is full ([%u] blades): the density is scaled down to fit", __FUNCTION__, m_pool_pages * page_blades);
+            Msg("! [%s] the grass pool is full ([%u] blades)", __FUNCTION__, m_pool_pages * page_blades);
         }
         return false;
     }
@@ -1097,7 +1056,6 @@ void DetailGPU::Calc()
         ZoneScopedN("DetailGPU::Calc generate");
         if (m_ground_task.valid())
             m_ground_task.get();
-        m_steal.clear();
 
         for (const Ground& g : m_ground_done)
         {
@@ -1115,20 +1073,6 @@ void DetailGPU::Calc()
                 added.pages_n = 0;
             }
             Resident& r = m_residents[C.resident];
-
-            if (m_free_pages.size() < need - r.pages_n && !m_pool_old && m_pool_pages < m_pool_limit)
-            {
-                const u32 pages = std::min(m_pool_limit, m_pool_pages + m_pool_pages / 2);
-                if (!GrowPool(pages))
-                {
-                    Msg("! [%s] the grass pool can't grow to [%u] blades", __FUNCTION__, pages * page_blades);
-                    m_pool_limit = m_pool_pages;
-                }
-            }
-
-            if (const u32 short_of = need - r.pages_n; m_free_pages.size() < short_of && !m_pool_old && m_pool_pages >= m_pool_limit)
-                StealPages(d, short_of - u32(m_free_pages.size()));
-
             if (!AddJob(g, r, need))
                 break; // the rest is asked again
         }
