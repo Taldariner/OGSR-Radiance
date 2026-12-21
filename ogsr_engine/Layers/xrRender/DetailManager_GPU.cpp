@@ -1384,9 +1384,6 @@ void DetailGPU::Prepare(CBackend& cmd_list)
         cmd_list.set_CS(m_cs_gen);
         cmd_list.set_Constants(&m_cs_gen->constants);
         cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
-        cmd_list.set_CS_SRV(0, m_slots_in_srv);
-        cmd_list.set_CS_SRV(1, m_tris_in_srv);
-        cmd_list.set_CS_UAV(0, m_pool_uav);
 
         const DetailHeader& H = m_dm.dtH;
         for (const Job& job : m_jobs)
@@ -1402,6 +1399,10 @@ void DetailGPU::Prepare(CBackend& cmd_list)
             cmd_list.set_c("gg_gen_origin", ox, oz, float(cx), float(cz));
             cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, 1.f + 4.f * m_gen_fill);
             cmd_list.set_ConstantDirect(c_pages, pages, job.pages_n * sizeof(float));
+            // Dispatch unbinds them
+            cmd_list.set_CS_SRV(0, m_slots_in_srv);
+            cmd_list.set_CS_SRV(1, m_tris_in_srv);
+            cmd_list.set_CS_UAV(0, m_pool_uav);
             cmd_list.Dispatch(job.pages_n, 1, 1);
         }
         m_jobs_done = true;
