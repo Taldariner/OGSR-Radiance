@@ -692,17 +692,11 @@ void DetailGPU::FitPool(const float R)
         m_scale_target = 1.f;
     else
     {
-        // pages_at is nearly linear in k: false position, a pass or two to within 1% under the budget
         float lo = 0.f, hi = 1.f;
-        u64 at_lo = 0, at_hi = need;
-        for (int i = 0; i < 10 && at_lo < budget - budget / 100; ++i)
+        for (int i = 0; i < 10; ++i)
         {
-            const float k = lo + (hi - lo) * float(budget - at_lo) / float(at_hi - at_lo);
-            const u64 at = pages_at(k);
-            if (at <= budget)
-                lo = k, at_lo = at;
-            else
-                hi = k, at_hi = at;
+            const float k = 0.5f * (lo + hi);
+            (pages_at(k) <= budget ? lo : hi) = k;
         }
         m_scale_target = std::max(lo, 0.05f);
         need = budget;
