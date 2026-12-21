@@ -13,11 +13,21 @@
 namespace grass_probe
 {
 constexpr u32 N = 4;
-ID3D11Query *disjoint[N]{}, *stamps[N][4]{};
+ID3D11Query *disjoint[N]{}, *stamps[N][5]{};
 ID3D11Buffer* args[N]{};
 bool used[N]{}, counted[N]{};
 u32 frame{}, frames{};
-double cull{}, view{}, calc{}, vb{}, vt{}, cb{}, ct{}, sb{}, st{};
+double cull{}, view{}, depth{}, calc{}, vb{}, vt{}, cb{}, ct{}, sb{}, st{};
+double fit{}, trim{}, loop{}, sort{}, calc_max{}, calc_last{};
+CTimer frame_timer;
+
+struct Scope
+{
+    double& acc;
+    CTimer t;
+    Scope(double& a) : acc(a) { t.Start(); }
+    ~Scope() { acc += t.GetElapsed_sec() * 1000.0; }
+};
 
 void stamp(ID3D11DeviceContext* c, const u32 k) { c->End(stamps[frame % N][k]); }
 
@@ -39,13 +49,17 @@ void begin(ID3D11DeviceContext* c)
             HW.pDevice->CreateBuffer(&d, nullptr, &args[i]);
         }
     }
+    const double dt = frame_timer.GetElapsed_sec() * 1000.0;
+    frame_timer.Start();
+    if (dt > 25.0 && frame > N)
+        Msg("* [grass probe] long frame %.1f ms, its calc %.3f ms", dt, calc_last);
     const u32 f = frame % N;
     if (used[f])
     {
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-        u64 ts[4]{};
+        u64 ts[5]{};
         bool ok = c->GetData(disjoint[f], &dj, sizeof dj, 0) == S_OK && !dj.Disjoint;
-        for (u32 k = 0; ok && k < 4; ++k)
+        for (u32 k = 0; ok && k < 5; ++k)
             ok = c->GetData(stamps[f][k], &ts[k], sizeof ts[k], 0) == S_OK;
         D3D11_MAPPED_SUBRESOURCE m{};
         if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
@@ -68,12 +82,14 @@ void begin(ID3D11DeviceContext* c)
             const double k = 1000.0 / double(dj.Frequency);
             cull += double(ts[1] - ts[0]) * k;
             view += double(ts[3] - ts[2]) * k;
+            depth += double(ts[4] - ts[2]) * k;
             if (++frames == 60)
             {
-                Msg("* [grass probe] gpu cull %.3f view %.3f ms | cpu calc %.3f ms | view blades %.0f tris %.0f | cards %.0f tris %.0f | shadow blades %.0f tris %.0f",
-                    cull / frames, view / frames, calc / frames, vb / frames, vt / frames, cb / frames, ct / frames, sb / frames, st / frames);
+                Msg("* [grass probe] gpu cull %.3f view %.3f depth %.3f ms | cpu calc %.3f max %.3f fit %.3f trim %.3f loop %.3f sort %.3f ms | view blades %.0f tris %.0f | cards %.0f tris %.0f | shadow blades %.0f tris %.0f",
+                    cull / frames, view / frames, depth / frames, calc / frames, calc_max, fit / frames, trim / frames, loop / frames, sort / frames, vb / frames,
+                    vt / frames, cb / frames, ct / frames, sb / frames, st / frames);
                 frames = 0;
-                cull = view = calc = vb = vt = cb = ct = sb = st = 0;
+                cull = view = depth = calc = fit = trim = loop = sort = calc_max = vb = vt = cb = ct = sb = st = 0;
             }
         }
     }
@@ -1048,7 +1064,13 @@ void DetailGPU::Calc()
     {
         CTimer t;
         ProbeCalc() { t.Start(); }
-        ~ProbeCalc() { grass_probe::calc += t.GetElapsed_sec() * 1000.0; }
+        ~ProbeCalc()
+        {
+            const double ms = t.GetElapsed_sec() * 1000.0;
+            grass_probe::calc += ms;
+            grass_probe::calc_last = ms;
+            grass_probe::calc_max = std::max(grass_probe::calc_max, ms);
+        }
     } probe_calc;
 
     m_vis_pages.clear();
@@ -1084,7 +1106,10 @@ void DetailGPU::Calc()
         m_card_d2[t] = object.number_indices > 6 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
     }
 
-    FitPool(R);
+    {
+        grass_probe::Scope probe_fit{grass_probe::fit};
+        FitPool(R);
+    }
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping
     m_scale += (m_scale_target - m_scale) * 0.1f;
     if (std::abs(m_scale_target - m_scale) < 0.002f)
@@ -1093,6 +1118,7 @@ void DetailGPU::Calc()
 
     {
         ZoneScopedN("DetailGPU::Calc trim");
+        grass_probe::Scope probe_trim{grass_probe::trim};
         TrimResidents(R);
     }
 
@@ -1102,6 +1128,7 @@ void DetailGPU::Calc()
     m_wanted.clear();
     {
         ZoneScopedN("DetailGPU::Calc clusters");
+        grass_probe::Scope probe_loop{grass_probe::loop};
         const DetailHeader& H = m_dm.dtH;
         constexpr u32 block_slots = cluster_side * block_side;
         const auto block_of = [&](const float w, const int offs, const u32 count) {
@@ -1164,6 +1191,7 @@ void DetailGPU::Calc()
                 }
             }
         }
+        grass_probe::Scope probe_sort{grass_probe::sort};
         std::sort(m_visible.begin(), m_visible.end());
     }
 
@@ -1533,6 +1561,8 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
         // The override is not left to a pass of the same state
         if (gbuffer)
             cmd_list.set_ZFunc(D3DCMP_LESSEQUAL);
+        else if (!shadows)
+            grass_probe::stamp(probe_ctx, 4);
     }
 
     // Unbound with the next draw: the pool and the list are written by the next frame's compute
