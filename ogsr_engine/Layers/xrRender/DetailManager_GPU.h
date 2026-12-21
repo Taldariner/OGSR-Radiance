@@ -29,7 +29,9 @@ public:
     static constexpr u32 cluster_pages = cluster_ranks / page_blades;
     static constexpr u32 block_side = 8; // clusters per side of a block (64 m), culled first
     static constexpr u32 max_types = 64;
-    static constexpr u32 max_lists = max_types * 3; // per detail model: the view, the sun shadows, the cards of the view
+    // The lists, in groups of one per detail model: the view, the cards of the view, the sun shadows
+    static constexpr u32 card_lists = 1, shadow_lists = 2, list_groups = 3;
+    static constexpr u32 max_lists = list_groups * max_types;
     static constexpr u32 max_slot_tris = 1024;
     static constexpr u32 max_gen_tris = 131072; // per frame
     static constexpr u32 max_gen_jobs = 64; // per frame
@@ -78,7 +80,7 @@ public:
 private:
     struct Cluster // from level.details
     {
-        vis_data vis;
+        Fbox box;
         u64 types{}; // detail models of its slots; 0: no grass
         u32 resident{u32(-1)}; // in m_residents
     };
@@ -117,7 +119,7 @@ private:
         float d;
         u32 cluster;
         u32 lists; // page_view, page_shadow
-        bool operator<(const Visible& o) const { return d < o.d; }
+        u32 need; // pages (PagesNeeded)
     };
 
     CDetailManager& m_dm;
@@ -144,7 +146,8 @@ private:
     bool m_jobs_done{true}; // m_jobs dispatched by Prepare; else kept for the next frame (no Prepare in a frame Render skips)
     xr_vector<SlotIn> m_gen_slots;
     xr_vector<TriIn> m_gen_tris;
-    u32 m_type_count[max_lists]{}; // list capacity per detail model: the view, the sun shadows, the cards of the view
+    u32 m_lists{}; // list_groups * the detail models
+    u32 m_type_count[max_lists]{}; // list capacity
     u32 m_type_base[max_lists]{};
     u32 m_list_size{};
 
@@ -175,7 +178,8 @@ private:
     float m_gen_slope{};
     float m_still[4]{}; // the detail models kept out of the fill (DO_NO_WAVING: leaves, litter, stones), 16 bits per value
 
-    xr_vector<Visible> m_visible;
+    xr_vector<Visible> m_visible, m_sorted; // m_sorted: the counting sort of m_visible
+    xr_vector<u32> m_bucket_first;
     xr_vector<std::pair<float, u32>> m_wanted; // clusters with fewer ranks than their distance needs
 
     // The ground task (PrepareGround): its data is touched by Calc only while no task runs
@@ -199,6 +203,7 @@ private:
     u32 m_list_capacity{};
 
     ID3D11Buffer* m_args{};
+    ID3D11Buffer* m_args_empty{}; // m_args with no instances
     ID3D11UnorderedAccessView* m_args_uav{};
 
     ID3D11Buffer* m_pages{};

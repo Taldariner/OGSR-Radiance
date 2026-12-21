@@ -32,15 +32,17 @@ struct v_grass_gpu
     uint iid : SV_InstanceID;
 };
 
-// v2p_grass with the colour of the cover (deffer_grass_gpu.ps)
+// v2p_grass with the colour of the cover (deffer_grass_gpu.ps); the shadow maps (deffer_grass_gpu_depth.vs) need where the blade is only
 struct v2p_grass_gpu
 {
     float2 tcdh : TEXCOORD0;
+#ifndef GG_DEPTH
     float4 position : TEXCOORD1;
-    float4 N : TEXCOORD2;
-    float4 cover : TEXCOORD3; // colour of the cover, how much of it
+    nointerpolation float4 N : TEXCOORD2; // the same over the blade
+    nointerpolation float4 cover : TEXCOORD3; // colour of the cover, how much of it
     float4 hpos_curr : TEXCOORD8;
     float4 hpos_old : TEXCOORD9;
+#endif
     float4 hpos : SV_Position;
 };
 
@@ -57,7 +59,7 @@ v2p_grass_gpu main(v_grass_gpu v)
         scale = 0;
 
     // The frame of CDetailManager::cache_Decompress: up = the ground normal when aligned (ssfx_terrain_grass_align), a random yaw around it;
-    // a card faces the camera
+    // a card faces the camera, in the shadow map of a light the light
     const uint flags = (uint)gg_draw_misc.x;
     const float3 n = gg_unpack_normal(b.b);
     const float3 J = grass_align ? n : float3(0, 1, 0);
@@ -65,7 +67,8 @@ v2p_grass_gpu main(v_grass_gpu v)
     float3 X, Z;
     if (flags & 2)
     {
-        Z = normalize(to_eye - J * dot(to_eye, J));
+        const float3 to_viewer = gg_light.w > 0 ? gg_light.xyz - b.pos : to_eye;
+        Z = normalize(to_viewer - J * dot(to_viewer, J));
         X = cross(J, Z);
     }
     else
@@ -94,11 +97,12 @@ v2p_grass_gpu main(v_grass_gpu v)
 
     v2p_grass_gpu O;
     O.tcdh = g.tcdh;
+    O.hpos = g.hpos;
+#ifndef GG_DEPTH
     O.position = g.position;
     O.N = g.N;
     O.hpos_curr = g.hpos_curr;
     O.hpos_old = g.hpos_old;
-    O.hpos = g.hpos;
 
     // As the terrain: from r__grass_gpu_near the colour of the cover ramps in (r__grass_gpu_tint)
     O.cover = 0;
@@ -107,5 +111,6 @@ v2p_grass_gpu main(v_grass_gpu v)
         O.cover.rgb = s_grass_cover.SampleLevel(smp_linear, b.pos.xz * grass_cover_uv.xy + grass_cover_uv.zw, 0).rgb;
         O.cover.a = grass_cover_params.x * saturate((d - grass_cover_params.y) * grass_cover_params.z);
     }
+#endif
     return O;
 }

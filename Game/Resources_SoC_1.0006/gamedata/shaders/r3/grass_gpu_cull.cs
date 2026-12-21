@@ -9,9 +9,12 @@
 
 #include "grass_gpu.h"
 
+// DetailGPU::list_groups: the lists in groups of one per detail model: the view, its cards, the sun shadows
+#define GG_LIST_GROUPS 3
+
 cbuffer grass_gpu_cull
 {
-    float4 gg_eye; // camera position, -
+    float4 gg_eye; // camera position, detail models
     float4 gg_planes[6]; // view frustum: outside where dot(n, p) + d > r
     float4 gg_thin; // rank fraction drawn near, D0^2, radius, 1 / fade width at the radius
     float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), falloff / 2 (r__grass_gpu_falloff), 1 / r__grass_gpu_near
@@ -20,7 +23,7 @@ cbuffer grass_gpu_cull
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // sun shadow radius (horizontal), 1 / its fade width, -, -
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_lists[192]; // per detail model the view list, then the sun shadow list, then the view list of cards: base, capacity
+    float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity
     float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
     float4 gg_cabin[4]; // the car the actor drives (VEHICLE_CABIN): world to box, 3 rows; half sizes, w > 0: active
 }
@@ -34,24 +37,23 @@ RWStructuredBuffer<uint> gg_list : register(u0);
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per list, 5 uints
 
 // The rank fraction at a distance without the near cap: (D0 / d)^falloff
-float gg_threshold(const float d2)
+float gg_threshold(const float d2, const float d)
 {
-    return gg_thin.x * pow(gg_thin.y / max(d2, 0.0001), gg_cull_misc.z) * saturate((gg_thin.z - sqrt(d2)) * gg_thin.w);
+    return gg_thin.x * pow(gg_thin.y / max(d2, 0.0001), gg_cull_misc.z) * saturate((gg_thin.z - d) * gg_thin.w);
 }
 
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
 #define GG_SWAY_MARGIN 1.5
 
-#define GG_LISTS 192
-
 // Blades per list in the group, then one atomic per list to the instance count instead of one per blade
-groupshared uint gs_count[GG_LISTS];
-groupshared uint gs_first[GG_LISTS];
+groupshared uint gs_count[GG_LIST_GROUPS * 64];
+groupshared uint gs_first[GG_LIST_GROUPS * 64];
 
 [numthreads(GG_PAGE, 1, 1)]
 void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
 {
-    for (uint k = tid; k < GG_LISTS; k += GG_PAGE)
+    const uint types = (uint)gg_eye.w, lists = GG_LIST_GROUPS * types;
+    for (uint k = tid; k < lists; k += GG_PAGE)
         gs_count[k] = 0;
     GroupMemoryBarrierWithGroupSync();
 
@@ -60,13 +62,14 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     const gg_blade b = gg_pool[index];
     const uint type = gg_blade_type(b);
     const float3 to = b.pos - gg_eye.xyz;
+    const float d2 = dot(to, to), d = sqrt(d2);
 
     bool drawn = type != GG_TYPE_NONE;
     uint size_q = 0;
 
     if (drawn)
     {
-        const float T = gg_threshold(dot(to, to));
+        const float T = gg_threshold(d2, d);
         const float r = (float((page.y & GG_PAGE_RANK) + tid) + 0.5) * (1.0 / GG_RANKS);
         size_q = (uint)round(saturate((T - r) / T * gg_cull_misc.y) * 1023.0);
         drawn = r < min(T, gg_thin.x) && size_q > 0; // a blade shrunk to nothing is not drawn
@@ -93,7 +96,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
 
         // Hidden: the nearest point of the blade, as wide as the VS draws it, behind the farthest depth of every tile it covers (a blade over
         // more than 4 x 4 tiles is near: not tested)
-        const float r_drawn = radius * clamp(pow(max(length(to) * gg_cull_misc.w, 1.0), gg_cull_misc.z), 1.0, gg_occ.z) * gg_occ.w;
+        const float r_drawn = radius * clamp(pow(max(d * gg_cull_misc.w, 1.0), gg_cull_misc.z), 1.0, gg_occ.z) * gg_occ.w;
         const float4 clip = mul(gg_vp, float4(c, 1));
         const float z = clip.w - r_drawn;
         if (view && z > 0)
@@ -117,16 +120,17 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         size_shadow = (uint)round(float(size_q) * saturate((gg_shadow.x - length(to.xz)) * gg_shadow.y));
     const bool shadow = size_shadow > 0;
 
-    const uint view_list = dot(to, to) > gg_cards[type >> 2][type & 3] ? 128 + type : type;
+    const uint view_list = (d2 > gg_cards[type >> 2][type & 3] ? types : 0) + type;
+    const uint shadow_list = 2 * types + type;
 
     uint local_view = 0, local_shadow = 0;
     if (view)
         InterlockedAdd(gs_count[view_list], 1, local_view);
     if (shadow)
-        InterlockedAdd(gs_count[64 + type], 1, local_shadow);
+        InterlockedAdd(gs_count[shadow_list], 1, local_shadow);
     GroupMemoryBarrierWithGroupSync();
 
-    for (uint l = tid; l < GG_LISTS; l += GG_PAGE)
+    for (uint l = tid; l < lists; l += GG_PAGE)
         if (gs_count[l])
             gg_args.InterlockedAdd(l * 20 + 4, gs_count[l], gs_first[l]);
     GroupMemoryBarrierWithGroupSync();
@@ -140,8 +144,8 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     }
     if (shadow)
     {
-        const uint slot = gs_first[64 + type] + local_shadow;
-        const float2 list = gg_lists[64 + type].xy;
+        const uint slot = gs_first[shadow_list] + local_shadow;
+        const float2 list = gg_lists[shadow_list].xy;
         if (slot < (uint)list.y)
             gg_list[(uint)list.x + slot] = index | (size_shadow << 22);
     }

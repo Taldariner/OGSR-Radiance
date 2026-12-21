@@ -25,7 +25,7 @@ constexpr float far_check = 200.f; // m: blocks out of sight farther than this a
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
 
-ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name)
+ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name, const void* data = nullptr)
 {
     D3D11_BUFFER_DESC desc{};
     desc.ByteWidth = size;
@@ -35,8 +35,9 @@ ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE us
     desc.MiscFlags = misc;
     desc.StructureByteStride = stride;
 
+    const D3D11_SUBRESOURCE_DATA init{data};
     ID3D11Buffer* buffer{};
-    if (FAILED(HW.pDevice->CreateBuffer(&desc, nullptr, &buffer)))
+    if (FAILED(HW.pDevice->CreateBuffer(&desc, data ? &init : nullptr, &buffer)))
     {
         Msg("! [%s] can't create the buffer [%s] of [%u] bytes", __FUNCTION__, name, size);
         return nullptr;
@@ -81,6 +82,13 @@ float distance_to_box(const Fvector& P, const Fbox& B)
     return _sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// The farthest point of a box
+float distance_to_far(const Fvector& P, const Fbox& B)
+{
+    const float dx = std::max(P.x - B.min.x, B.max.x - P.x), dy = std::max(P.y - B.min.y, B.max.y - P.y), dz = std::max(P.z - B.min.z, B.max.z - P.z);
+    return _sqrt(dx * dx + dy * dy + dz * dz);
+}
+
 bool slot_empty(const DetailSlot& S)
 {
     return S.id0 == DetailSlot::ID_Empty && S.id1 == DetailSlot::ID_Empty && S.id2 == DetailSlot::ID_Empty && S.id3 == DetailSlot::ID_Empty;
@@ -121,6 +129,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
         }
     }
 
+    m_lists = list_groups * u32(m_dm.objects.size());
     if (!CreateResources() || !CreateCards() || !EnsureList(65536) || !EnsurePages(4096))
     {
         Msg("! [%s] the GPU resources failed: the CPU grass", __FUNCTION__);
@@ -170,6 +179,7 @@ DetailGPU::~DetailGPU()
     _RELEASE(m_list);
     _RELEASE(m_args_uav);
     _RELEASE(m_args);
+    _RELEASE(m_args_empty);
     _RELEASE(m_tiles_srv);
     _RELEASE(m_tiles_uav);
     _RELEASE(m_tiles);
@@ -189,9 +199,21 @@ bool DetailGPU::CreateResources()
     if (!GrowPool(pool_pages_start))
         return false;
 
-    m_args = create_buffer(max_lists * args_stride, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
-                           D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0, "grass args");
-    m_args_uav = create_uav(m_args, max_lists * args_stride / sizeof(u32), true);
+    // The indirect args with no instances, Cull starts from them every frame: the index count of each model; a card is a quad, its 4
+    // vertices from 4 * model
+    const u32 types = u32(m_dm.objects.size());
+    u32 args[max_lists * 5]{};
+    for (u32 t = 0; t < types; ++t)
+    {
+        for (u32 g = 0; g < list_groups; ++g)
+            args[(g * types + t) * 5] = m_dm.objects[t].number_indices;
+        args[(card_lists * types + t) * 5] = 6;
+        args[(card_lists * types + t) * 5 + 3] = 4 * t;
+    }
+    constexpr u32 args_misc = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    m_args = create_buffer(m_lists * args_stride, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, args_misc, 0, "grass args");
+    m_args_empty = create_buffer(m_lists * args_stride, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, args_misc, 0, "grass args empty", args);
+    m_args_uav = create_uav(m_args, m_lists * args_stride / sizeof(u32), true);
 
     const u32 slots_in = max_gen_jobs * cluster_side * cluster_side;
     m_slots_in = create_buffer(slots_in * sizeof(SlotIn), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(SlotIn), "grass slots");
@@ -199,7 +221,7 @@ bool DetailGPU::CreateResources()
     m_tris_in = create_buffer(max_gen_tris * sizeof(TriIn), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(TriIn), "grass tris");
     m_tris_in_srv = create_srv(m_tris_in, max_gen_tris);
 
-    return m_args_uav && m_slots_in_srv && m_tris_in_srv;
+    return m_args_empty && m_args_uav && m_slots_in_srv && m_tris_in_srv;
 }
 
 bool DetailGPU::CreateCards()
@@ -240,17 +262,8 @@ bool DetailGPU::CreateCards()
     }
     constexpr u16 indices[6]{0, 1, 2, 2, 1, 3};
 
-    D3D11_BUFFER_DESC desc{};
-    desc.Usage = D3D11_USAGE_IMMUTABLE;
-    D3D11_SUBRESOURCE_DATA data{};
-    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    desc.ByteWidth = sizeof vertices;
-    data.pSysMem = vertices;
-    HW.pDevice->CreateBuffer(&desc, &data, &m_card_vb);
-    desc.BindFlags = D3D11_BIND_INDEX_BUFFER;
-    desc.ByteWidth = sizeof indices;
-    data.pSysMem = indices;
-    HW.pDevice->CreateBuffer(&desc, &data, &m_card_ib);
+    m_card_vb = create_buffer(sizeof vertices, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, 0, "grass card vertices", vertices);
+    m_card_ib = create_buffer(sizeof indices, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, 0, "grass card indices", indices);
     if (!m_card_vb || !m_card_ib)
         return false;
 
@@ -412,7 +425,7 @@ void DetailGPU::LoadClusters()
         for (u32 cx = 0; cx < m_cx; ++cx)
         {
             Cluster& C = m_clusters[cz * m_cx + cx];
-            C.vis.clear();
+            C.box.invalidate();
 
             for (u32 z = 0; z < cluster_side; ++z)
             {
@@ -434,8 +447,8 @@ void DetailGPU::LoadClusters()
                     }
 
                     const float sx = float(int(db_x) - H.offs_x) * DETAIL_SLOT_SIZE, sz = float(int(db_z) - H.offs_z) * DETAIL_SLOT_SIZE;
-                    C.vis.box.modify(Fvector{sx, S.r_ybase(), sz});
-                    C.vis.box.modify(Fvector{sx + DETAIL_SLOT_SIZE, S.r_ybase() + S.r_yheight(), sz + DETAIL_SLOT_SIZE});
+                    C.box.modify(Fvector{sx, S.r_ybase(), sz});
+                    C.box.modify(Fvector{sx + DETAIL_SLOT_SIZE, S.r_ybase() + S.r_yheight(), sz + DETAIL_SLOT_SIZE});
                 }
             }
 
@@ -444,13 +457,15 @@ void DetailGPU::LoadClusters()
                 // Blades stand up from the ground: up to the tallest model above the slot top
                 float top{};
                 for (u64 m = C.types; m; m &= m - 1)
-                    top = std::max(top, m_dm.objects[std::countr_zero(m)].bv_bb.max.y * m_dm.objects[std::countr_zero(m)].m_fMaxScale * 2.f);
-                C.vis.box.max.y += top;
-                C.vis.box.grow(EPS_L);
-                C.vis.box.getsphere(C.vis.sphere.P, C.vis.sphere.R);
+                {
+                    const CDetail& object = m_dm.objects[std::countr_zero(m)];
+                    top = std::max(top, object.bv_bb.max.y * object.m_fMaxScale * 2.f);
+                }
+                C.box.max.y += top;
+                C.box.grow(EPS_L);
 
                 Block& B = m_blocks[(cz / block_side) * m_bx + cx / block_side];
-                B.vis.box.merge(C.vis.box);
+                B.vis.box.merge(C.box);
                 B.grass = true;
             }
         }
@@ -495,16 +510,9 @@ void DetailGPU::CreateCover()
     HW.pDevice->CreateUnorderedAccessView(m_cover, &uav, &m_cover_uav);
 
     static_assert(sizeof(DetailSlot) == 16);
-    D3D11_BUFFER_DESC bd{};
-    bd.ByteWidth = H.size_x * H.size_z * sizeof(DetailSlot);
-    bd.Usage = D3D11_USAGE_IMMUTABLE;
-    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-    bd.StructureByteStride = sizeof(DetailSlot);
-    D3D11_SUBRESOURCE_DATA data{};
-    data.pSysMem = m_slots.data();
-    if (SUCCEEDED(HW.pDevice->CreateBuffer(&bd, &data, &m_level_slots)))
-        m_level_slots_srv = create_srv(m_level_slots, H.size_x * H.size_z);
+    m_level_slots = create_buffer(H.size_x * H.size_z * sizeof(DetailSlot), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_IMMUTABLE,
+                                  D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(DetailSlot), "grass level slots", m_slots.data());
+    m_level_slots_srv = create_srv(m_level_slots, H.size_x * H.size_z);
 
     m_colors = create_buffer(max_types * sizeof(Fvector4), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
                              D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(Fvector4), "grass colours");
@@ -658,7 +666,7 @@ void DetailGPU::FitPool(const float R)
                     const Cluster& C = m_clusters[cz * m_cx + cx];
                     if (!C.types)
                         continue;
-                    const float d = distance_to_box(m_eye, C.vis.box);
+                    const float d = distance_to_box(m_eye, C.box);
                     if (d < R)
                         m_fit_t.push_back(Threshold(std::max(d - gen_ahead, 0.f), false));
                 }
@@ -684,11 +692,17 @@ void DetailGPU::FitPool(const float R)
         m_scale_target = 1.f;
     else
     {
+        // pages_at is nearly linear in k: false position, a pass or two to within 1% under the budget
         float lo = 0.f, hi = 1.f;
-        for (int i = 0; i < 10; ++i)
+        u64 at_lo = 0, at_hi = need;
+        for (int i = 0; i < 10 && at_lo < budget - budget / 100; ++i)
         {
-            const float k = 0.5f * (lo + hi);
-            (pages_at(k) <= budget ? lo : hi) = k;
+            const float k = lo + (hi - lo) * float(budget - at_lo) / float(at_hi - at_lo);
+            const u64 at = pages_at(k);
+            if (at <= budget)
+                lo = k, at_lo = at;
+            else
+                hi = k, at_hi = at;
         }
         m_scale_target = std::max(lo, 0.05f);
         need = budget;
@@ -775,7 +789,7 @@ void DetailGPU::TrimResidents(const float R)
     {
         const u32 i = m_trim_cursor;
         Resident& r = m_residents[i];
-        const float d = distance_to_box(m_eye, m_clusters[r.cluster].vis.box);
+        const float d = distance_to_box(m_eye, m_clusters[r.cluster].box);
         const u32 need = d > R * 1.1f ? 0 : PagesAhead(d);
         if (r.pages_n > (pressed ? need : need + need / 2 + 1) || need == 0)
             FreePages(r, need);
@@ -795,7 +809,7 @@ void DetailGPU::StealPages(const float dist, const u32 count)
     if (m_steal.empty())
     {
         for (u32 i = 0; i < m_residents.size(); ++i)
-            m_steal.emplace_back(distance_to_box(m_eye, m_clusters[m_residents[i].cluster].vis.box), i);
+            m_steal.emplace_back(distance_to_box(m_eye, m_clusters[m_residents[i].cluster].box), i);
         std::sort(m_steal.begin(), m_steal.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     }
 
@@ -870,7 +884,7 @@ bool DetailGPU::BuildGround(const u32 cluster_id)
     const Fvector* verts = g_pGameLevel->ObjectSpace.GetStaticVerts();
 
     Fvector bC, bD;
-    m_clusters[cluster_id].vis.box.get_CD(bC, bD);
+    m_clusters[cluster_id].box.get_CD(bC, bD);
     m_xrc.box_query(CDB::OPT_FULL_TEST, model, bC, bD);
 
     u32 total{};
@@ -969,7 +983,7 @@ void DetailGPU::Calc()
     ZoneScoped;
 
     m_vis_pages.clear();
-    std::fill(std::begin(m_type_count), std::end(m_type_count), 0);
+    std::fill_n(m_type_count, m_lists, 0);
 
     // The last jobs not dispatched (Render skipped the frame): kept, their pages already count as generated
     const bool can_generate = m_jobs_done;
@@ -1044,8 +1058,7 @@ void DetailGPU::Calc()
                 const bool in_shadow = db < m_shadow_radius;
                 // Out of sight: every 4th frame, far blocks every 16th (their need changes slowly), spread over the frames
                 const u32 period_mask = db < far_check ? 3 : 15;
-                const bool check_wanted = in_view || in_shadow || ((u32(bx + bz * 5) + Device.dwFrame) & period_mask) == 0;
-                if (!in_view && !in_shadow && !check_wanted)
+                if (!in_view && !in_shadow && ((u32(bx + bz * 5) + Device.dwFrame) & period_mask) != 0)
                     continue;
 
                 const u32 cx_end = std::min(u32(bx + 1) * block_side, m_cx), cz_end = std::min(u32(bz + 1) * block_side, m_cz);
@@ -1058,27 +1071,38 @@ void DetailGPU::Calc()
                         if (!C.types)
                             continue;
 
-                        const float d = distance_to_box(m_eye, C.vis.box);
+                        const float d = distance_to_box(m_eye, C.box);
                         if (d >= R)
                             continue;
 
                         const u32 need = PagesNeeded(d);
-                        if (check_wanted && need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                        if (need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                             m_wanted.emplace_back(d, id);
 
                         u32 lists{};
-                        if (u32 mask = block_mask; in_view && view.testAABB(&C.vis.box.min.x, mask) != fcvNone)
+                        if (u32 mask = block_mask; in_view && view.testAABB(&C.box.min.x, mask) != fcvNone)
                             lists |= page_view;
                         if (d < m_shadow_radius)
                             lists |= page_shadow;
 
                         if (lists)
-                            m_visible.push_back({d, id, lists});
+                            m_visible.push_back({d, id, lists, need});
                     }
                 }
             }
         }
-        std::sort(m_visible.begin(), m_visible.end());
+
+        // Nearest first, to 2 m (finer order does not matter): a counting sort
+        constexpr float bucket = 2.f;
+        m_bucket_first.assign(u32(R / bucket) + 2, 0);
+        for (const Visible& v : m_visible)
+            ++m_bucket_first[u32(v.d / bucket) + 1];
+        for (u32 i = 1; i < m_bucket_first.size(); ++i)
+            m_bucket_first[i] += m_bucket_first[i - 1];
+        m_sorted.resize(m_visible.size());
+        for (const Visible& v : m_visible)
+            m_sorted[m_bucket_first[u32(v.d / bucket)]++] = v;
+        m_visible.swap(m_sorted);
     }
 
     // Generation of the missing ranks, nearest first: the ground of the clusters is prepared by a background task (the CDB queries, any
@@ -1103,7 +1127,7 @@ void DetailGPU::Calc()
         for (const Ground& g : m_ground_done)
         {
             Cluster& C = m_clusters[g.cluster];
-            const float d = distance_to_box(m_eye, C.vis.box);
+            const float d = distance_to_box(m_eye, C.box);
             const u32 need = d < R ? PagesAhead(d) : 0;
             if (need <= (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                 continue;
@@ -1153,6 +1177,7 @@ void DetailGPU::Calc()
     m_jobs_done = m_jobs.empty();
 
     // The pages to cull, the list sizes per detail model
+    const u32 types = u32(m_dm.objects.size());
     for (const Visible& v : m_visible)
     {
         const Cluster& C = m_clusters[v.cluster];
@@ -1160,30 +1185,32 @@ void DetailGPU::Calc()
             continue;
 
         const Resident& r = m_residents[C.resident];
-        const u32 pages = std::min(r.pages_n, PagesNeeded(v.d));
+        const u32 pages = std::min(r.pages_n, v.need), blades = pages * page_blades;
         for (u32 p = 0; p < pages; ++p)
         {
             m_vis_pages.push_back(r.pages[p]);
             m_vis_pages.push_back(p * page_blades | v.lists);
         }
+
+        // The nearest point of the cluster and its farthest against the card distance
+        const float d_far = distance_to_far(m_eye, C.box);
         for (u64 m = C.types; m; m &= m - 1)
         {
             const u32 t = std::countr_zero(m);
             if (v.lists & page_view)
             {
-                // The nearest point of the cluster and its farthest (v.d + the diameter) against the card distance
                 if (_sqr(v.d) <= m_card_d2[t])
-                    m_type_count[t] += pages * page_blades;
-                if (_sqr(v.d + 2.f * C.vis.sphere.R) > m_card_d2[t])
-                    m_type_count[2 * max_types + t] += pages * page_blades;
+                    m_type_count[t] += blades;
+                if (_sqr(d_far) > m_card_d2[t])
+                    m_type_count[card_lists * types + t] += blades;
             }
             if (v.lists & page_shadow)
-                m_type_count[max_types + t] += pages * page_blades;
+                m_type_count[shadow_lists * types + t] += blades;
         }
     }
 
     u32 base{};
-    for (u32 l = 0; l < max_lists; ++l)
+    for (u32 l = 0; l < m_lists; ++l)
     {
         m_type_base[l] = base;
         base += m_type_count[l];
@@ -1199,7 +1226,7 @@ void DetailGPU::Calc()
     {
         // Out of video memory: nothing this frame
         m_vis_pages.clear();
-        std::fill(std::begin(m_type_count), std::end(m_type_count), 0);
+        std::fill_n(m_type_count, m_lists, 0);
         m_list_size = 0;
     }
 }
@@ -1250,6 +1277,10 @@ void DetailGPU::Prepare(CBackend& cmd_list)
         static const shared_str c_pages{"gg_gen_pages"};
         cmd_list.set_CS(m_cs_gen);
         cmd_list.set_Constants(&m_cs_gen->constants);
+        cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
+        cmd_list.set_CS_SRV(0, m_slots_in_srv);
+        cmd_list.set_CS_SRV(1, m_tris_in_srv);
+        cmd_list.set_CS_UAV(0, m_pool_uav);
 
         const DetailHeader& H = m_dm.dtH;
         for (const Job& job : m_jobs)
@@ -1257,17 +1288,14 @@ void DetailGPU::Prepare(CBackend& cmd_list)
             const u32 cx = job.cluster % m_cx, cz = job.cluster / m_cx;
             const float ox = float(int(cx * cluster_side) - H.offs_x) * DETAIL_SLOT_SIZE, oz = float(int(cz * cluster_side) - H.offs_z) * DETAIL_SLOT_SIZE;
 
-            float pages[cluster_pages]{};
+            // Only the pages of the job: the groups past them do not exist
+            float pages[cluster_pages];
             for (u32 p = 0; p < job.pages_n; ++p)
                 pages[p] = float(job.pages[p]);
 
             cmd_list.set_c("gg_gen_origin", ox, oz, float(cx), float(cz));
             cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, 1.f + 4.f * m_gen_fill);
-            cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
-            cmd_list.set_ConstantDirect(c_pages, pages, sizeof pages);
-            cmd_list.set_CS_SRV(0, m_slots_in_srv);
-            cmd_list.set_CS_SRV(1, m_tris_in_srv);
-            cmd_list.set_CS_UAV(0, m_pool_uav);
+            cmd_list.set_ConstantDirect(c_pages, pages, job.pages_n * sizeof(float));
             cmd_list.Dispatch(job.pages_n, 1, 1);
         }
         m_jobs_done = true;
@@ -1282,16 +1310,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
 
     auto* context = HW.get_context(cmd_list.context_id);
 
-    // Indirect args: the index count of each model, no instances yet
-    u32 args[max_lists * 5]{};
-    for (u32 t = 0; t < m_dm.objects.size(); ++t)
-    {
-        args[t * 5] = m_dm.objects[t].number_indices;
-        args[(max_types + t) * 5] = m_dm.objects[t].number_indices;
-        args[(2 * max_types + t) * 5] = 6; // the card quad, its 4 vertices from 4 * t
-        args[(2 * max_types + t) * 5 + 3] = 4 * t;
-    }
-    context->UpdateSubresource(m_args, 0, nullptr, args, 0, 0);
+    context->CopyResource(m_args, m_args_empty);
 
     const u32 pages_n = m_vis_pages.size() / 2;
     const u32 tiles_w = (width + tile_size - 1) / tile_size, tiles_h = (height + tile_size - 1) / tile_size;
@@ -1336,7 +1355,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
         types[t].set(object.bv_sphere.P.y, object.bv_sphere.R + off_axis, object.m_fMinScale * 0.5f * ps_current_detail_scale,
                      object.m_fMaxScale * 0.9f * ps_current_detail_scale);
     }
-    for (u32 l = 0; l < max_lists; ++l)
+    for (u32 l = 0; l < m_lists; ++l)
         lists[l].set(float(m_type_base[l]), float(m_type_count[l]), 0.f, 0.f);
     if (vehicle_cabin.active)
     {
@@ -1362,7 +1381,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     static const shared_str c_planes{"gg_planes"}, c_types{"gg_types"}, c_lists{"gg_lists"}, c_cards{"gg_cards"}, c_cabin{"gg_cabin"};
     cmd_list.set_CS(m_cs_cull);
     cmd_list.set_Constants(&m_cs_cull->constants);
-    cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
+    cmd_list.set_c("gg_eye", m_eye.x, m_eye.y, m_eye.z, float(m_dm.objects.size()));
     cmd_list.set_ConstantDirect(c_planes, m_planes, sizeof m_planes);
     cmd_list.set_c("gg_thin", std::min(1.f, 1.f / (256.f * density * density)) * m_scale, _sqr(ps_r__grass_gpu_near), R, 1.f / (radius_fade * R));
     cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, ps_r__grass_gpu_falloff * 0.5f, 1.f / ps_r__grass_gpu_near);
@@ -1372,7 +1391,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
     cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
-    cmd_list.set_ConstantDirect(c_lists, lists, sizeof lists);
+    cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
     cmd_list.set_ConstantDirect(c_cards, m_card_d2, sizeof m_card_d2);
     cmd_list.set_ConstantDirect(c_cabin, cabin, sizeof cabin);
     cmd_list.set_CS_SRV(0, m_pool_srv);
@@ -1402,9 +1421,9 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     const SPass* last_pass{};
     for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
     {
-        const bool cards = i >= types;
-        const u32 t = cards ? i - types : i;
-        const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
+        const u32 t = i % types, group = i / types; // the view, then the cards
+        const bool cards = !sun && group == card_lists;
+        const u32 list = (sun ? shadow_lists : group) * types + t;
         if (!m_type_count[list])
             continue;
 
@@ -1413,19 +1432,19 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
         {
             last_pass = pass._get();
             CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
+            // After the textures of the pass: they clear the VS stages above theirs
+            cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
+            cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
+            // Fewer blades by the density scale: wider by its square root, the same ground covered
+            cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
+            cmd_list.set_c("gg_light", light_sphere);
         }
 
         cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
         cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
                        ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
-        // Fewer blades by the density scale: wider by its square root, the same ground covered
-        cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
-        cmd_list.set_c("gg_light", light_sphere);
-
         cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
-        cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
-        cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
         cmd_list.RenderIndirect(m_args, list * args_stride);
     }
 

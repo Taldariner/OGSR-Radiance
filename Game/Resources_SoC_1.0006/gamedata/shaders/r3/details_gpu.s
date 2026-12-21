@@ -30,7 +30,7 @@ end
 
 -- The shadow maps: the depth only
 function l_special (shader, t_base, t_second, t_detail)
-    shader:begin("deffer_grass_gpu","deffer_grass_gpu_depth")
+    shader:begin("deffer_grass_gpu_depth","deffer_grass_gpu_depth")
     : fog (false)
     : zb (true, true)
     shader:dx10color_write_enable (false, false, false, false)

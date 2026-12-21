@@ -16,8 +16,8 @@ struct p_grass
 {
     float2 tcdh : TEXCOORD0; // Texture coordinates
     float4 position : TEXCOORD1; // position + hemi
-    float4 N : TEXCOORD2; // eye-space normal (w: unused, deffer_grass.ps fades by it)
-    float4 cover : TEXCOORD3; // colour of the cover, how much of it
+    nointerpolation float4 N : TEXCOORD2; // eye-space normal of the ground, unit (the world is the identity), the same over the blade
+    nointerpolation float4 cover : TEXCOORD3; // colour of the cover, how much of it
     float4 hpos_curr : TEXCOORD8;
     float4 hpos_old : TEXCOORD9;
     float4 hpos : SV_Position;
@@ -37,7 +37,7 @@ f_deffer main(p_grass I)
     const float gloss = def_gloss;
 #endif
 
-    const float4 Ne = float4(normalize(I.N.xyz), I.position.w);
+    const float4 Ne = float4(I.N.xyz, I.position.w);
 
     D.rgb = lerp(D.rgb, I.cover.rgb, I.cover.a);
 
