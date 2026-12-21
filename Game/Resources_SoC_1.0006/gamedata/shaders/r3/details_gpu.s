@@ -17,11 +17,10 @@ local function resources(shader, t_base)
     shader:dx10sampler("smp_rtlinear")
 end
 
--- The G-buffer of the view: only the pixels its depth pass left (DetailGPU::Render: the depth test EQUAL, no alpha test, early depth)
+-- The G-buffer of the view
 function normal (shader, t_base, t_second, t_detail)
     shader:begin("deffer_grass_gpu","deffer_grass_gpu")
     : fog (false)
-    : zb (true, false)
     shader:dx10stencil (true, cmp_func.always,
                             255 , 127,
                             stencil_op.keep, stencil_op.replace, stencil_op.keep)
@@ -29,7 +28,7 @@ function normal (shader, t_base, t_second, t_detail)
     resources(shader, t_base)
 end
 
--- The depth: the blades by their alpha test (before the G-buffer pass of the view; the shadow maps)
+-- The shadow maps: the depth only
 function l_special (shader, t_base, t_second, t_detail)
     shader:begin("deffer_grass_gpu","deffer_grass_gpu_depth")
     : fog (false)

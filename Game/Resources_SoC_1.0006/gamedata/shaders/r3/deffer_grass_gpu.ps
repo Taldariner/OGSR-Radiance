@@ -1,5 +1,4 @@
-// GPU grass (grass_gpu.h): deffer_grass.ps, far blades in the colour of the grass cover of the terrain (deffer_grass_gpu.vs). Only the
-// pixels the depth pass (deffer_grass_gpu_depth.ps) left reach it: no alpha test, every grass pixel shaded once
+// GPU grass (grass_gpu.h): deffer_grass.ps, far blades in the colour of the grass cover of the terrain (deffer_grass_gpu.vs)
 #include "common.h"
 
 #include "sload.h"
@@ -27,6 +26,7 @@ struct p_grass
 f_deffer main(p_grass I)
 {
     float4 D = tbase(I.tcdh);
+    calc_alpha_test(I.tcdh, D.a);
 
 #ifdef SSFX_FLORAFIX
     // Material value ( MAT_FLORA ), fake gloss

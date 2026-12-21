@@ -36,10 +36,10 @@ public:
     static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
     static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
-    static constexpr u32 depth_element = 4; // details_gpu.s l_special: the depth of the blades by their alpha test
+    static constexpr u32 depth_element = 4; // details_gpu.s l_special: the shadow maps
     // A blade of a model of more than one quad, smaller than this on the screen (its typical height in pixels), is drawn as a card: one quad
     // facing the camera (deffer_grass_gpu.vs)
-    static constexpr float card_pixels = 8.f;
+    static constexpr float card_pixels = 24.f;
 
     // The page record of the cull: first rank and the lists it goes to
     static constexpr u32 page_view = 1u << 31, page_shadow = 1u << 30;

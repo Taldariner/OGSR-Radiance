@@ -24,7 +24,6 @@ constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many fr
 constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
-constexpr u32 hom_min_pages = 4; // HOM per cluster from this many pages; a far cluster (fewer) is culled by its block, the GPU culls its blades
 
 ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name)
 {
@@ -1014,8 +1013,9 @@ void DetailGPU::Calc()
         TrimResidents(R);
     }
 
-    // Clusters in the radius, block by block: the ones to cull for the view (frustum, HOM; nearest first) and for the sun shadows (around
-    // the camera), the ones short of ranks (to generate, seen or not: no pop-in when the camera turns; out of sight checked every 4th frame)
+    // Clusters in the radius, block by block: the ones to cull for the view (frustum, HOM of the block; nearest first) and for the sun
+    // shadows (around the camera), the ones short of ranks (to generate, seen or not: no pop-in when the camera turns; out of sight checked
+    // every 4th frame)
     m_visible.clear();
     m_wanted.clear();
     {
@@ -1067,12 +1067,8 @@ void DetailGPU::Calc()
                             m_wanted.emplace_back(d, id);
 
                         u32 lists{};
-                        if (in_view)
-                        {
-                            u32 mask = block_mask;
-                            if (view.testAABB(&C.vis.box.min.x, mask) != fcvNone && (need < hom_min_pages || RImplementation.HOM.visible(C.vis)))
-                                lists |= page_view;
-                        }
+                        if (u32 mask = block_mask; in_view && view.testAABB(&C.vis.box.min.x, mask) != fcvNone)
+                            lists |= page_view;
                         if (d < m_shadow_radius)
                             lists |= page_shadow;
 
@@ -1399,46 +1395,38 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     if (L)
         light_sphere.set(L->position.x, L->position.y, L->position.z, _sqr(L->range) * 1.05f);
 
-    // The view: the depth of the blades first (their alpha test), then the G-buffer of exactly the pixels it left (the depth test EQUAL,
-    // early: every grass pixel shaded once); the shadows: the depth only
+    // The view: the G-buffer by the alpha test, one pass (a depth pass first costs a second pass of the geometry and of the same pixels,
+    // more than the shading it spares); the shadows: the depth only
     const u32 types = u32(m_dm.objects.size());
-    for (u32 pass_i = 0; pass_i < (shadows ? 1u : 2u); ++pass_i)
+    const u32 element = shadows ? depth_element : 0;
+    const SPass* last_pass{};
+    for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
     {
-        const bool gbuffer = pass_i == 1;
-        const SPass* last_pass{};
-        for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
+        const bool cards = i >= types;
+        const u32 t = cards ? i - types : i;
+        const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
+        if (!m_type_count[list])
+            continue;
+
+        CDetail& object = m_dm.objects[t];
+        if (ref_pass& pass = object.shader_gpu->E[element]->passes[0]; !last_pass || !pass->equal(*last_pass))
         {
-            const bool cards = i >= types;
-            const u32 t = cards ? i - types : i;
-            const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
-            if (!m_type_count[list])
-                continue;
-
-            CDetail& object = m_dm.objects[t];
-            if (ref_pass& pass = object.shader_gpu->E[gbuffer ? 0 : depth_element]->passes[0]; !last_pass || !pass->equal(*last_pass))
-            {
-                last_pass = pass._get();
-                CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
-                if (gbuffer)
-                    cmd_list.set_ZFunc(D3DCMP_EQUAL);
-            }
-
-            cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
-                           object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-            cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
-                           ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
-            // Fewer blades by the density scale: wider by its square root, the same ground covered
-            cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
-            cmd_list.set_c("gg_light", light_sphere);
-
-            cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
-            cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
-            cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
-            cmd_list.RenderIndirect(m_args, list * args_stride);
+            last_pass = pass._get();
+            CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
         }
-        // The override is not left to a pass of the same state
-        if (gbuffer)
-            cmd_list.set_ZFunc(D3DCMP_LESSEQUAL);
+
+        cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
+                       object.m_fMaxScale * 0.9f * ps_current_detail_scale);
+        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
+                       ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
+        // Fewer blades by the density scale: wider by its square root, the same ground covered
+        cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
+        cmd_list.set_c("gg_light", light_sphere);
+
+        cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
+        cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
+        cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
+        cmd_list.RenderIndirect(m_args, list * args_stride);
     }
 
     // Unbound with the next draw: the pool and the list are written by the next frame's compute
