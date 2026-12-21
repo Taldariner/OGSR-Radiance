@@ -157,19 +157,18 @@ private:
     Fvector m_eye{};
     float m_shadow_radius{}; // 0: no grass in the sun shadows
 
-    // Density scale: below 1 when the whole radius would need more pages than the pool has (FitPool); the blades are wider instead
-    float m_scale{1.f};
-    float m_scale_target{1.f};
-    xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled (gathered over fit_frames)
+    // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
+    // distance, each wider as d / near; to 0 at the radius. The near distance is the farthest that fits the radius into the pool (FitPool),
+    // eased; 0 until the first fit
+    float m_near_fraction{}; // the ranks drawn near: a blade per r__detail_density^2 m2, 256 cells per m2
+    float m_radius{}, m_fade_inv{};
+    float m_near{};
+    float m_near_target{};
+    xr_vector<float> m_fit_d; // FitPool: the distance of every cluster in the radius, gen_ahead closer (gathered over fit_frames)
     u32 m_fit_phase{};
     u32 m_trim_cursor{}; // TrimResidents: the next resident, a part of them per frame
-    Fvector m_trim_eye{}; // the camera and the density scale of the round (the needs of the clusters)
-    float m_trim_scale{-1.f};
-    // Threshold over [0, radius] (Calc: no pow per cluster), built again when its settings change
-    static constexpr u32 lut_size = 4096;
-    float m_lut[lut_size + 1]{};
-    float m_lut_inv{}; // entries per m
-    Fvector4 m_lut_key{};
+    Fvector m_trim_eye{}; // the camera and the density of the round (the needs of the clusters)
+    Fvector m_trim_key{};
 
     xr_vector<std::pair<float, u32>> m_steal; // StealPages: the residents, farthest first (built once per Calc)
 
@@ -252,9 +251,8 @@ private:
     bool EnsureList(u32 size);
     bool EnsurePages(u32 pairs);
 
-    float Threshold(float dist, bool scaled = true) const; // fraction of the ranks drawn at a distance (m_lut)
-    void UpdateLut();
-    void FitPool(float R); // m_scale_target: the density scale that fits the radius into the pool (a part of the radius per frame)
+    float Threshold(float dist, float d0) const; // fraction of the ranks drawn at a distance
+    void FitPool(float R); // m_near_target: the near distance that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
     float ShadowRadius() const;

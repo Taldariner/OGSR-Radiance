@@ -7,7 +7,7 @@
 
 Texture2D s_grass_cover; // $user$grass_cover (grass_gpu_cover.cs): a texel per detail slot, the colour of its grass, how much it covers
 uniform float4 grass_cover_uv; // world xz to its uv: scale, offset
-uniform float4 grass_cover_params; // strength (0: off), r__grass_gpu_near, 1 / the ramp to the full strength, strength near
+uniform float4 grass_cover_params; // strength (0: off), the near distance (DetailGPU), 1 / the ramp to the full strength, strength near
 
 void grass_cover_tint(inout float3 albedo, const float3 Pv)
 {

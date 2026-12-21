@@ -334,9 +334,6 @@ float ps_current_detail_density = 0.6;
 float ps_current_detail_scale = 1.f;
 
 int ps_r__grass_gpu = 0;
-float ps_r__grass_gpu_near = 30.f;
-float ps_r__grass_gpu_falloff = 2.f;
-float ps_r__grass_gpu_widen = 2.5f;
 float ps_r__grass_gpu_fill = 0.f;
 float ps_r__grass_gpu_tint = 0.8f;
 float ps_r__grass_gpu_tint_near = 0.3f;
@@ -771,14 +768,8 @@ void xrRender_initconsole()
     CMD4(CCC_detail_radius, "r__detail_radius", &ps_r__detail_radius, 70, 1000);
     CMD4(CCC_detail_reset, "r__detail_density", &ps_current_detail_density, 0.2f, 0.9f);
     CMD4(CCC_detail_reset, "r__detail_scale", &ps_current_detail_scale, 0.5f, 2.0f);
-    // GPU grass (DetailManager_GPU.h): 1 = on; the distance of the full density, beyond it falls as (near / d)^2 to 0 at r__detail_radius
+    // GPU grass (DetailManager_GPU.h): 1 = on; r__detail_density near, falling with the distance as far as the pool holds to r__detail_radius
     CMD4(CCC_Integer, "r__grass_gpu", &ps_r__grass_gpu, 0, 1);
-    // The bounds: at all the maxima (r__detail_radius 1000, r__detail_density 0.2, near 50, falloff 1.6) the grass of a whole level fits
-    // the pool (98% of DetailGPU::FitPool's budget on l01_escape, grass everywhere)
-    CMD4(CCC_Float, "r__grass_gpu_near", &ps_r__grass_gpu_near, 5.f, 50.f);
-    // beyond near the density falls as (near / d)^falloff; the far blades widen as (d / near)^(falloff / 2), up to widen
-    CMD4(CCC_Float, "r__grass_gpu_falloff", &ps_r__grass_gpu_falloff, 1.6f, 2.f);
-    CMD4(CCC_Float, "r__grass_gpu_widen", &ps_r__grass_gpu_widen, 1.f, 8.f);
     // the sparse slots of level.details filled: density d (1 + 4 fill) up to 1, 0 = as the level made them (regenerates the grass)
     CMD4(CCC_Float, "r__grass_gpu_fill", &ps_r__grass_gpu_fill, 0.f, 1.f);
     // the terrain takes the colour of its grass (grass_cover.h): strength beyond 3 x near, strength near
