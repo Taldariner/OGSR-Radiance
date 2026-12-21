@@ -1,4 +1,5 @@
-// GPU grass (grass_gpu.h): deffer_grass.ps, far blades in the colour of the grass cover of the terrain (deffer_grass_gpu.vs)
+// GPU grass (grass_gpu.h): deffer_grass.ps, far blades in the colour of the grass cover of the terrain (deffer_grass_gpu.vs). Only the
+// pixels the depth pass (deffer_grass_gpu_depth.ps) left reach it: no alpha test, every grass pixel shaded once
 #include "common.h"
 
 #include "sload.h"
@@ -11,13 +12,6 @@
 #ifdef SSFX_FLORAFIX
 #include "settings_screenspace_FLORA.h"
 #endif
-
-// grass_vs_common.h: 1 in the shadow maps
-cbuffer dynamic_inter_grass
-{
-    uniform float m_taa_jitter_disable;
-    uniform int grass_align;
-}
 
 struct p_grass
 {
@@ -33,11 +27,6 @@ struct p_grass
 f_deffer main(p_grass I)
 {
     float4 D = tbase(I.tcdh);
-    calc_alpha_test(I.tcdh.xy, D.a);
-
-    // A shadow map takes the depth only
-    if (m_taa_jitter_disable > 0)
-        return (f_deffer)0;
 
 #ifdef SSFX_FLORAFIX
     // Material value ( MAT_FLORA ), fake gloss

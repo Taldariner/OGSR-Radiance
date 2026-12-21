@@ -36,6 +36,7 @@ public:
     static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
     static constexpr u32 args_stride = 5 * sizeof(u32);
     static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
+    static constexpr u32 depth_element = 4; // details_gpu.s l_special: the depth of the blades by their alpha test
     // A blade of a model of more than one quad, smaller than this on the screen (its typical height in pixels), is drawn as a card: one quad
     // facing the camera (deffer_grass_gpu.vs)
     static constexpr float card_pixels = 8.f;
@@ -159,6 +160,8 @@ private:
     xr_vector<float> m_fit_t; // FitPool: the threshold of every cluster in the radius, unscaled (gathered over fit_frames)
     u32 m_fit_phase{};
     u32 m_trim_cursor{}; // TrimResidents: the next resident, a part of them per frame
+    Fvector m_trim_eye{}; // the camera and the density scale of the round (the needs of the clusters)
+    float m_trim_scale{-1.f};
     // Threshold over [0, radius] (Calc: no pow per cluster), built again when its settings change
     static constexpr u32 lut_size = 4096;
     float m_lut[lut_size + 1]{};

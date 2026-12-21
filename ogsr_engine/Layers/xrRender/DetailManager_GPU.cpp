@@ -115,7 +115,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     }
     for (const auto& object : m_dm.objects)
     {
-        if (!object.shader_gpu || !object.GeomGPU)
+        if (!object.shader_gpu || !object.shader_gpu->E[depth_element] || !object.GeomGPU)
         {
             Msg("! [%s] a detail model has no GPU shader: the CPU grass", __FUNCTION__);
             return;
@@ -604,6 +604,7 @@ void DetailGPU::UpdateLut()
     if (m_lut_inv > 0.f && m_lut_key.similar(key, 1e-6f))
         return;
     m_lut_key = key;
+    m_trim_scale = -1.f; // the needs changed: a trim round now
 
     const float near_fraction = std::min(1.f, 1.f / (256.f * density * density)); // a blade per density^2 m2, 256 cells per m2
     m_lut_inv = float(lut_size) / R;
@@ -760,12 +761,19 @@ void DetailGPU::TrimResidents(const float R)
 {
     // The pool at its limit and nearly full: no slack, the pages go to the clusters short of them
     const bool pressed = m_pool_pages >= m_pool_limit && m_free_pages.size() < cluster_pages * 4;
-    // A part of the residents per frame, round and round: all of them in 8 frames, 4 when pressed
-    u32 count = u32(m_residents.size()) / (pressed ? 4 : 8) + 1;
-    while (count-- && !m_residents.empty())
+    // A round once the needs changed (the camera moved by a quarter of a cluster, the density scale or its curve), at once when pressed;
+    // a part of the residents per frame: all of them in 8 frames, 4 when pressed
+    if (m_trim_cursor >= m_residents.size())
     {
-        if (m_trim_cursor >= m_residents.size())
-            m_trim_cursor = 0;
+        if (!pressed && m_trim_scale == m_scale && m_eye.distance_to_sqr(m_trim_eye) < _sqr(cluster_size / 4))
+            return;
+        m_trim_cursor = 0;
+        m_trim_eye = m_eye;
+        m_trim_scale = m_scale;
+    }
+    u32 count = u32(m_residents.size()) / (pressed ? 4 : 8) + 1;
+    while (count-- && m_trim_cursor < m_residents.size())
+    {
         const u32 i = m_trim_cursor;
         Resident& r = m_residents[i];
         const float d = distance_to_box(m_eye, m_clusters[r.cluster].vis.box);
@@ -1391,35 +1399,46 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     if (L)
         light_sphere.set(L->position.x, L->position.y, L->position.z, _sqr(L->range) * 1.05f);
 
+    // The view: the depth of the blades first (their alpha test), then the G-buffer of exactly the pixels it left (the depth test EQUAL,
+    // early: every grass pixel shaded once); the shadows: the depth only
     const u32 types = u32(m_dm.objects.size());
-    const SPass* last_pass{};
-    for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
+    for (u32 pass_i = 0; pass_i < (shadows ? 1u : 2u); ++pass_i)
     {
-        const bool cards = i >= types;
-        const u32 t = cards ? i - types : i;
-        const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
-        if (!m_type_count[list])
-            continue;
-
-        CDetail& object = m_dm.objects[t];
-        if (ref_pass& pass = object.shader_gpu->E[0]->passes[0]; !last_pass || !pass->equal(*last_pass))
+        const bool gbuffer = pass_i == 1;
+        const SPass* last_pass{};
+        for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
         {
-            last_pass = pass._get();
-            CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
+            const bool cards = i >= types;
+            const u32 t = cards ? i - types : i;
+            const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
+            if (!m_type_count[list])
+                continue;
+
+            CDetail& object = m_dm.objects[t];
+            if (ref_pass& pass = object.shader_gpu->E[gbuffer ? 0 : depth_element]->passes[0]; !last_pass || !pass->equal(*last_pass))
+            {
+                last_pass = pass._get();
+                CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
+                if (gbuffer)
+                    cmd_list.set_ZFunc(D3DCMP_EQUAL);
+            }
+
+            cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
+                           object.m_fMaxScale * 0.9f * ps_current_detail_scale);
+            cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
+                           ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
+            // Fewer blades by the density scale: wider by its square root, the same ground covered
+            cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
+            cmd_list.set_c("gg_light", light_sphere);
+
+            cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
+            cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
+            cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
+            cmd_list.RenderIndirect(m_args, list * args_stride);
         }
-
-        cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
-                       object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / ps_r__grass_gpu_near,
-                       ps_r__grass_gpu_widen, ps_r__grass_gpu_falloff * 0.5f);
-        // Fewer blades by the density scale: wider by its square root, the same ground covered
-        cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, std::min(1.f / std::sqrt(m_scale), 2.f));
-        cmd_list.set_c("gg_light", light_sphere);
-
-        cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
-        cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
-        cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
-        cmd_list.RenderIndirect(m_args, list * args_stride);
+        // The override is not left to a pass of the same state
+        if (gbuffer)
+            cmd_list.set_ZFunc(D3DCMP_LESSEQUAL);
     }
 
     // Unbound with the next draw: the pool and the list are written by the next frame's compute
