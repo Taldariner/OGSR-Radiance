@@ -1535,15 +1535,18 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
             const u32 list = (cards ? 2 * max_types : sun ? max_types : 0) + t;
             if (!m_type_count[list])
                 continue;
+            const bool probe_single = !shadows && ((ps_r__grass_probe_mode & 1) || (cards && (ps_r__grass_probe_mode & 2)));
+            if (probe_single && !gbuffer)
+                continue;
 
             CDetail& object = m_dm.objects[t];
             if (ref_pass& pass = object.shader_gpu->E[gbuffer ? 0 : depth_element]->passes[0]; !last_pass || !pass->equal(*last_pass))
             {
                 last_pass = pass._get();
                 CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
-                if (gbuffer)
-                    cmd_list.set_ZFunc(D3DCMP_EQUAL);
             }
+            if (gbuffer)
+                cmd_list.set_ZFunc(probe_single ? D3DCMP_LESSEQUAL : D3DCMP_EQUAL);
 
             cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                            object.m_fMaxScale * 0.9f * ps_current_detail_scale);
