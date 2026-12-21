@@ -1179,7 +1179,7 @@ void DetailGPU::Calc()
                         if (in_view)
                         {
                             u32 mask = block_mask;
-                            if (view.testAABB(&C.vis.box.min.x, mask) != fcvNone && (need < hom_min_pages || RImplementation.HOM.visible(C.vis)))
+                            if (view.testAABB(&C.vis.box.min.x, mask) != fcvNone && (need < hom_min_pages || (ps_r__grass_probe_mode & 4) || RImplementation.HOM.visible(C.vis)))
                                 lists |= page_view;
                         }
                         if (d < m_shadow_radius)
