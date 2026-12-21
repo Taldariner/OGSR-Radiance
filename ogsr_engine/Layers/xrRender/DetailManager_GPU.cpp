@@ -82,7 +82,6 @@ void begin(ID3D11DeviceContext* c)
         if (ok && counted[f] && SUCCEEDED(c->Map(args[f], 0, D3D11_MAP_READ, 0, &m)))
         {
             const u32* a = static_cast<const u32*>(m.pData);
-            constexpr u32 T = DetailGPU::max_types;
             for (u32 l = 0; l < DetailGPU::max_lists; ++l)
             {
                 const double n = a[l * 5 + 1], tris = n * a[l * 5] / 3;
@@ -1313,11 +1312,11 @@ void DetailGPU::Calc()
             if (v.lists & page_view)
             {
                 // The nearest point of the cluster and its farthest (v.d + the diameter) against the bands and the card distance
-                const float far = v.d + 2.f * C.vis.sphere.R;
+                const float d_far = v.d + 2.f * C.vis.sphere.R;
                 if (_sqr(v.d) <= m_card_d2[t])
-                    for (u32 b = view_band(v.d); b <= view_band(far); ++b)
+                    for (u32 b = view_band(v.d); b <= view_band(d_far); ++b)
                         m_type_count[b * max_types + t] += pages * page_blades;
-                if (_sqr(far) > m_card_d2[t])
+                if (_sqr(d_far) > m_card_d2[t])
                     m_type_count[card_lists + t] += pages * page_blades;
             }
             if (v.lists & page_shadow)
