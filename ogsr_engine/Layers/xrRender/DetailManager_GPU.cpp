@@ -94,7 +94,8 @@ bool replace_structured(const u32 elements, const u32 stride, const D3D11_USAGE 
     srv = s;
     if (uav)
     {
-        _RELEASE(*uav);
+        if (*uav)
+            (*uav)->Release();
         *uav = u;
     }
     if (old)
@@ -370,12 +371,13 @@ void DetailGPU::FillHoles()
             float y_lo = flt_max, y_hi = -flt_max;
             for (u32 n = 0; n < 8; ++n)
             {
-                const DetailSlot& S = level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                const DetailSlot* N = &level[(z + hole_dz[n]) * H.size_x + (x + hole_dx[n])];
+                DetailSlot S = *N; // its getters are not const
                 if (slot_empty(S))
                     continue;
                 ++neighbours;
                 if (!from)
-                    from = &S;
+                    from = N;
                 y_lo = std::min(y_lo, S.r_ybase());
                 y_hi = std::max(y_hi, S.r_ybase() + S.r_yheight());
             }
@@ -420,7 +422,7 @@ void DetailGPU::LoadClusters()
                     if (db_x >= H.size_x || db_z >= H.size_z)
                         continue;
 
-                    const DetailSlot& S = m_slots[db_z * H.size_x + db_x];
+                    DetailSlot& S = m_slots[db_z * H.size_x + db_x];
                     if (slot_empty(S))
                         continue;
 
