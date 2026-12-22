@@ -173,21 +173,13 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     m_cs_tiles = DEV->_CreateCS("grass_gpu_tiles");
 
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
-    {
-        const CDetail& object = m_dm.objects[t];
-        if (object.m_Flags.is(DO_NO_WAVING))
+        if (m_dm.objects[t].m_Flags.is(DO_NO_WAVING))
             m_still[t >> 4] += float(1u << (t & 15));
-        const float bottom = object.bv_bb.min.y + 0.25f * (object.bv_bb.max.y - object.bv_bb.min.y);
-        for (u32 i = 0; i < object.number_vertices; ++i)
-            if (const Fvector& P = object.vertices[i].P; P.y <= bottom)
-                m_foot[t] = std::max(m_foot[t], _sqrt(P.x * P.x + P.z * P.z));
-    }
 
     FillHoles();
     LoadClusters();
     m_gen_fill = ps_r__grass_gpu_fill;
     m_gen_slope = ps_ssfx_terrain_grass_slope;
-    m_gen_scale = ps_current_detail_scale;
     m_ok = true;
 
     Msg("* [%s] GPU grass: [%u] x [%u] clusters, pool [%u] blades", __FUNCTION__, m_cx, m_cz, m_pool_pages * page_blades);
@@ -928,12 +920,11 @@ void DetailGPU::Calc()
     const bool ground_idle = !m_ground_task.valid() || m_ground_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 
     // New generation settings: all the grass again (no job of the old ones in flight)
-    if (can_generate && (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope || m_gen_scale != ps_current_detail_scale))
+    if (can_generate && (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope))
     {
         FreeAll();
         m_gen_fill = ps_r__grass_gpu_fill;
         m_gen_slope = ps_ssfx_terrain_grass_slope;
-        m_gen_scale = ps_current_detail_scale;
     }
     if (can_generate && ground_idle)
     {
@@ -1069,16 +1060,10 @@ void DetailGPU::Prepare(CBackend& cmd_list)
             context->Unmap(m_tris_in, 0);
         }
 
-        // The foot at the scales of the blades (cache_Decompress, as gg_types of the culling)
-        Fvector4 foot[max_types]{};
-        for (u32 t = 0; t < m_dm.objects.size(); ++t)
-            foot[t].set(m_foot[t] * m_dm.objects[t].m_fMinScale * 0.5f * m_gen_scale, m_foot[t] * m_dm.objects[t].m_fMaxScale * 0.9f * m_gen_scale, 0.f, 0.f);
-
-        static const shared_str c_pages{"gg_gen_pages"}, c_foot{"gg_foot"};
+        static const shared_str c_pages{"gg_gen_pages"};
         cmd_list.set_CS(m_cs_gen);
         cmd_list.set_Constants(&m_cs_gen->constants);
         cmd_list.set_c("gg_still", m_still[0], m_still[1], m_still[2], m_still[3]);
-        cmd_list.set_ConstantDirect(c_foot, foot, sizeof foot);
 
         const DetailHeader& H = m_dm.dtH;
         for (const Job& job : m_jobs)
