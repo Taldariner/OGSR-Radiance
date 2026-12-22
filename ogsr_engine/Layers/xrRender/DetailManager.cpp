@@ -504,6 +504,12 @@ void CDetailManager::CullGPU(CBackend& cmd_list, ID3D11ShaderResourceView* depth
         m_gpu->Cull(cmd_list, depth, width, height);
 }
 
+void CDetailManager::SunCascades(const sun::cascade* cascades)
+{
+    if (m_gpu_active)
+        m_gpu->SunCascades(cascades);
+}
+
 u32 reset_frame = 0;
 
 void CDetailManager::StartCalculationAsync()

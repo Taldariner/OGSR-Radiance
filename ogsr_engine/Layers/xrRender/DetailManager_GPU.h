@@ -10,14 +10,18 @@
 // up to the near distance, then falling as (near / d)^2 to 0 at r__detail_radius (Threshold). A cluster holds the ranks it needs at its
 // distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
-// The sun shadows have their own lists: the blades around the camera up to the last cascade with grass (ssfx_grass_shadows.x), seen or
-// not, by the same curve with the near distance of the first cascade (ShadowPages), to 0 towards the edge of the last.
+// The sun shadows have their own lists: the blades in the last cascade with grass (ssfx_grass_shadows.x) of the frame before, seen or
+// not, by the same curve with the near distance of the first cascade, to 0 towards the edge of the last (ShadowFade).
 
 #include "detailformat.h"
 
 class CDetailManager;
 class CBackend;
 class light;
+namespace sun
+{
+struct cascade;
+}
 
 class DetailGPU
 {
@@ -76,6 +80,7 @@ public:
     void Prepare(CBackend& cmd_list); // immediate context, before the scene: the generation
     void Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height); // then after the opaque geometry, its depth bound
     void Render(CBackend& cmd_list, bool shadows, light* L);
+    void SunCascades(const sun::cascade* cascades); // main thread, after the sun of the frame (nullptr: none): the shadows of the next
 
 private:
     struct Cluster // from level.details
@@ -120,6 +125,7 @@ private:
         u32 cluster;
         u32 lists; // page_view, page_shadow
         u32 need; // pages (PagesNeeded)
+        float shadow; // ShadowFade
     };
 
     CDetailManager& m_dm;
@@ -155,8 +161,11 @@ private:
     Fvector4 m_planes[6]{};
     u32 m_planes_n{};
     Fvector m_eye{};
-    float m_shadow_radius{}; // 0: no grass in the sun shadows
     float m_shadow_near{}; // the near distance of the shadows: the first cascade, at most m_near
+
+    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; false: no grass in them
+    Fvector4 m_shadow_box[2]{};
+    bool m_shadows{};
 
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
     // distance, each wider as d / near; to 0 at the radius. The near distance is the farthest that fits the radius into the pool (FitPool),
@@ -239,8 +248,7 @@ private:
     void FitPool(float R); // m_near_target: the near distance that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
-    float ShadowRadius() const;
-    u32 ShadowPages(float dist) const; // PagesNeeded of the sun shadows
+    float ShadowFade(const Fbox& box) const; // the density factor of the sun shadows at the nearest of a box to the cascade centre
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);

@@ -467,6 +467,8 @@ void CRender::Render()
         }
         Target->accum_direct_blend(cmd_list);
     }
+    if (Details)
+        Details->SunCascades(bSUN ? r_sun.m_sun_cascades : nullptr);
 
     {
         PIX_EVENT(DEFER_SELF_ILLUM);

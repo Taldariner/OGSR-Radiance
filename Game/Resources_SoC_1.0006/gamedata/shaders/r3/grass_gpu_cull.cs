@@ -4,8 +4,8 @@
 //   (D0 / d)^2, to 0 at the radius. Near its own threshold (of the curve without the near cap, so the blades within D0 keep their size)
 //   a blade shrinks to 0: blades never pop.
 //   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs;
-//   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters around the camera,
-//   seen or not): the same curve with the near distance of the shadows, to 0 towards the shadow radius, so their shadows never pop either.
+//   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters in the last cascade
+//   with grass, seen or not): the same curve with the near distance of the shadows, to 0 towards the cascade edges, so they never pop either.
 
 #include "grass_gpu.h"
 
@@ -21,7 +21,8 @@ cbuffer grass_gpu_cull
     float4x4 gg_vp; // the view-projection of the frame
     float4 gg_occ; // tiles in x, in y, -, -
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
-    float4 gg_shadow; // sun shadow radius, 1 / its fade width, rank fraction drawn near times the near distance of the shadows^2, -
+    float4 gg_shadow; // 1 / the fade width of the sun shadows (DetailGPU::ShadowFade), rank fraction drawn near times their near distance^2, -, -
+    float4 gg_shadow_box[2]; // x, y of the last cascade with grass over the fade width: dot(.xyz, p) + .w
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity
     float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
@@ -65,7 +66,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     const float3 to = b.pos - gg_eye.xyz;
     const float d2 = dot(to, to), d = sqrt(d2);
 
-    // The thresholds at the distance: (near / d)^2 to 0 at the radius; the shadows also to 0 at theirs
+    // The thresholds at the distance: (near / d)^2 to 0 at the radius; the shadows also to 0 at the cascade edges
     uint size_q = 0, size_shadow = 0;
     if (type != GG_TYPE_NONE)
     {
@@ -73,7 +74,11 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         const float k = saturate((gg_thin.z - d) * gg_thin.w) / max(d2, 0.0001);
         size_q = gg_size(gg_thin.y * k, r);
         if (page.y & GG_PAGE_SHADOW)
-            size_shadow = gg_size(gg_shadow.z * k * saturate((gg_shadow.x - d) * gg_shadow.y), r);
+        {
+            const float4 P = float4(b.pos, 1);
+            const float edge = max(abs(dot(gg_shadow_box[0], P)), abs(dot(gg_shadow_box[1], P)));
+            size_shadow = gg_size(gg_shadow.y * k * saturate(gg_shadow.x - edge), r);
+        }
     }
     bool drawn = size_q > 0; // a blade shrunk to nothing is not drawn
 

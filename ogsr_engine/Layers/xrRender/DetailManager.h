@@ -33,6 +33,10 @@ struct DetailVertData
 };
 
 class DetailGPU;
+namespace sun
+{
+struct cascade;
+}
 
 class ECORE_API CDetailManager
 {
@@ -178,5 +182,7 @@ public:
     // the generation before the scene, the culling after its opaque geometry (the depth target, unbound to be read)
     void PrepareGPU(CBackend& cmd_list);
     void CullGPU(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height);
+    // After the sun of the frame (nullptr: none): its cascades, the sun shadows of the GPU grass in the next
+    void SunCascades(const sun::cascade* cascades);
     void Clear();
 };
