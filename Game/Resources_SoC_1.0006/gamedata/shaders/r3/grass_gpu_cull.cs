@@ -21,7 +21,7 @@ cbuffer grass_gpu_cull
     float4x4 gg_vp; // the view-projection of the frame
     float4 gg_occ; // tiles in x, in y, -, -
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
-    float4 gg_shadow; // 1 / the fade width of the sun shadows, the near fraction, -, -
+    float4 gg_shadow; // 1 / the fade width of the sun shadows, their threshold: no blade shrinks before the fades, -, -
     float4 gg_shadow_box[2]; // x, y of the last cascade with grass over the fade width: dot(.xyz, p) + .w
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius (with the sway), scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity

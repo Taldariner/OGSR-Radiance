@@ -133,7 +133,7 @@ private:
     bool m_ok{};
     bool m_pool_full_logged{};
 
-    // The slots of level.details with their small holes filled (FillHoles): read by the generation instead of the level's
+    // The slots of level.details, with r__grass_gpu_fill their small holes filled (FillHoles): read by the generation instead of the level's
     xr_vector<DetailSlot> m_slots;
 
     // Level grid of clusters, of blocks

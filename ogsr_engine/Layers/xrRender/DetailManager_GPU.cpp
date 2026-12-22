@@ -194,10 +194,10 @@ DetailGPU::DetailGPU(CDetailManager& dm)
         if (m_dm.objects[t].m_Flags.is(DO_NO_WAVING))
             m_still[t >> 4] += float(1u << (t & 15));
 
-    FillHoles();
-    LoadClusters();
     m_gen_fill = ps_r__grass_gpu_fill;
     m_gen_slope = ps_ssfx_terrain_grass_slope;
+    FillHoles();
+    LoadClusters();
     m_ok = true;
 
     Msg("* [%s] GPU grass: [%u] x [%u] clusters, pool [%u] blades", __FUNCTION__, m_cx, m_cz, m_pool_pages * page_blades);
@@ -368,13 +368,15 @@ bool DetailGPU::EnsurePages(const u32 pairs)
     return true;
 }
 
-// The level's grass with no single-slot holes (an empty 2 x 2 m slot amid grass): the grass of a neighbour, its height range covering the
-// neighbours' (the ground of the hole is found by the generation's ray between them)
+// The level's grass; with r__grass_gpu_fill no single-slot holes (an empty 2 x 2 m slot amid grass): the grass of a neighbour, its height
+// range covering the neighbours' (the ground of the hole is found by the generation's ray between them)
 void DetailGPU::FillHoles()
 {
     const DetailHeader& H = m_dm.dtH;
     const DetailSlot* level = m_dm.dtSlots;
     m_slots.assign(level, level + size_t(H.size_x) * H.size_z);
+    if (m_gen_fill == 0.f)
+        return;
 
     u32 filled{};
     for (u32 z = 1; z + 1 < H.size_z; ++z)
@@ -417,11 +419,11 @@ void DetailGPU::LoadClusters()
     const DetailHeader& H = m_dm.dtH;
     m_cx = (H.size_x + cluster_side - 1) / cluster_side;
     m_cz = (H.size_z + cluster_side - 1) / cluster_side;
-    m_clusters.resize(m_cx * m_cz);
+    m_clusters.assign(m_cx * m_cz, {});
 
     m_bx = (m_cx + block_side - 1) / block_side;
     m_bz = (m_cz + block_side - 1) / block_side;
-    m_blocks.resize(m_bx * m_bz);
+    m_blocks.assign(m_bx * m_bz, {});
     for (Block& B : m_blocks)
         B.vis.clear();
 
@@ -608,7 +610,11 @@ float DetailGPU::ShadowFade(const Fbox& box) const
         edge = std::max(edge, std::abs(r.x * c.x + r.y * c.y + r.z * c.z + r.w) - std::abs(r.x * h.x) - std::abs(r.y * h.y) - std::abs(r.z * h.z));
     return std::clamp(1.f / shadow_fade - edge, 0.f, 1.f);
 }
-u32 DetailGPU::ShadowPages(const Fbox& box, const float dist) const { return m_shadows ? pages_of(Threshold(dist, flt_max) * ShadowFade(box)) : 0; }
+
+u32 DetailGPU::ShadowPages(const Fbox& box, const float dist) const
+{
+    return m_shadows ? pages_of(std::min(Threshold(dist, flt_max) * ShadowFade(box) / (1.f - shrink_width), m_near_fraction)) : 0;
+}
 
 void DetailGPU::FreePages(Resident& r, const u32 keep)
 {
@@ -948,18 +954,23 @@ void DetailGPU::Calc()
     // number per frame), its result becomes the jobs of the next Calc; each cluster gets the ranks it needs gen_ahead closer
     const bool ground_idle = !m_ground_task.valid() || m_ground_task.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
 
-    // New generation settings: all the grass again (no job of the old ones in flight)
-    if (can_generate && (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope))
-    {
-        FreeAll();
-        m_gen_fill = ps_r__grass_gpu_fill;
-        m_gen_slope = ps_ssfx_terrain_grass_slope;
-    }
     if (can_generate && ground_idle)
     {
         ZoneScopedN("DetailGPU::Calc generate");
         if (m_ground_task.valid())
             m_ground_task.get();
+
+        // New generation settings: all the grass again (no job and no ground of the old ones in flight)
+        if (m_gen_fill != ps_r__grass_gpu_fill || m_gen_slope != ps_ssfx_terrain_grass_slope)
+        {
+            FreeAll();
+            m_ground_done.clear();
+            m_wanted.clear();
+            m_gen_fill = ps_r__grass_gpu_fill;
+            m_gen_slope = ps_ssfx_terrain_grass_slope;
+            FillHoles();
+            LoadClusters();
+        }
 
         for (const Ground& g : m_ground_done)
         {
@@ -1198,7 +1209,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_vp", Device.mFullTransform);
     cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), 0.f, 0.f);
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
-    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_near_fraction, 0.f, 0.f);
+    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_near_fraction / (1.f - shrink_width), 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_shadow_box, m_shadow_box, sizeof m_shadow_box);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
