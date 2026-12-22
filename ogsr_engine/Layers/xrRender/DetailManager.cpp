@@ -492,7 +492,8 @@ void CDetailManager::WaitCalculation()
 
 void CDetailManager::PrepareGPU(CBackend& cmd_list)
 {
-    if (!ps_r__grass_gpu || !dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
+    // Active still in the frame it is turned off in
+    if (!(ps_r__grass_gpu || m_gpu_active) || !dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
         return;
 
     WaitCalculation();
