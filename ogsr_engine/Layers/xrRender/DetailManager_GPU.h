@@ -162,6 +162,7 @@ private:
     u32 m_planes_n{};
     Fvector m_eye{};
     float m_shadow_near{}; // the near distance of the shadows: the first cascade, at most m_near
+    float m_shadow_per_m{}; // the camera distance in the units of the edge distance of the cascade (ShadowFade)
 
     // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; false: no grass in them
     Fvector4 m_shadow_box[2]{};
@@ -248,7 +249,7 @@ private:
     void FitPool(float R); // m_near_target: the near distance that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
-    float ShadowFade(const Fbox& box) const; // the density factor of the sun shadows at the nearest of a box to the cascade centre
+    float ShadowFade(const Fbox& box, float d) const; // the density factor of the sun shadows over a box (d: its camera distance)
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);
