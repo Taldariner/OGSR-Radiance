@@ -234,6 +234,7 @@ private:
     bool EnsureList(u32 size);
     bool EnsurePages(u32 pairs);
 
+    void BlockRange(float R, int& x0, int& x1, int& z0, int& z1) const; // the blocks around the camera within R
     float Threshold(float dist, float d0) const; // fraction of the ranks drawn at a distance
     void FitPool(float R); // m_near_target: the near distance that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;

@@ -112,11 +112,11 @@ float distance_to_box(const Fvector& P, const Fbox& B)
     return _sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// The farthest point of a box
-float distance_to_far(const Fvector& P, const Fbox& B)
+// The farthest point of a box, squared
+float distance_to_far_sqr(const Fvector& P, const Fbox& B)
 {
     const float dx = std::max(P.x - B.min.x, B.max.x - P.x), dy = std::max(P.y - B.min.y, B.max.y - P.y), dz = std::max(P.z - B.min.z, B.max.z - P.z);
-    return _sqrt(dx * dx + dy * dy + dz * dz);
+    return dx * dx + dy * dy + dz * dz;
 }
 
 // Pages of a cluster for a fraction of its ranks
@@ -449,6 +449,18 @@ void DetailGPU::LoadClusters()
             B.vis.box.getsphere(B.vis.sphere.P, B.vis.sphere.R);
 }
 
+void DetailGPU::BlockRange(const float R, int& x0, int& x1, int& z0, int& z1) const
+{
+    const DetailHeader& H = m_dm.dtH;
+    const auto block_of = [](const float w, const int offs, const u32 count) {
+        return std::clamp(iFloor((w / DETAIL_SLOT_SIZE + float(offs)) / float(cluster_side * block_side)), 0, int(count) - 1);
+    };
+    x0 = block_of(m_eye.x - R, H.offs_x, m_bx);
+    x1 = block_of(m_eye.x + R, H.offs_x, m_bx);
+    z0 = block_of(m_eye.z - R, H.offs_z, m_bz);
+    z1 = block_of(m_eye.z + R, H.offs_z, m_bz);
+}
+
 // The curve of grass_gpu_cull.cs
 float DetailGPU::Threshold(const float dist, const float d0) const
 {
@@ -467,13 +479,8 @@ void DetailGPU::FitPool(const float R)
     // Every frame the block rows of its phase; the scale when all the phases are gathered
     if (m_fit_phase == 0)
         m_fit_d.clear();
-    const DetailHeader& H = m_dm.dtH;
-    constexpr u32 block_slots = cluster_side * block_side;
-    const auto block_of = [&](const float w, const int offs, const u32 count) {
-        return std::clamp(iFloor((w / DETAIL_SLOT_SIZE + float(offs)) / float(block_slots)), 0, int(count) - 1);
-    };
-    const int x0 = block_of(m_eye.x - R, H.offs_x, m_bx), x1 = block_of(m_eye.x + R, H.offs_x, m_bx);
-    const int z0 = block_of(m_eye.z - R, H.offs_z, m_bz), z1 = block_of(m_eye.z + R, H.offs_z, m_bz);
+    int x0, x1, z0, z1;
+    BlockRange(R, x0, x1, z0, z1);
     for (int bz = z0; bz <= z1; ++bz)
     {
         if (u32(bz) % fit_frames != m_fit_phase)
@@ -832,14 +839,8 @@ void DetailGPU::Calc()
     m_wanted.clear();
     {
         ZoneScopedN("DetailGPU::Calc clusters");
-        const DetailHeader& H = m_dm.dtH;
-        constexpr u32 block_slots = cluster_side * block_side;
-        const auto block_of = [&](const float w, const int offs, const u32 count) {
-            return std::clamp(iFloor((w / DETAIL_SLOT_SIZE + float(offs)) / float(block_slots)), 0, int(count) - 1);
-        };
-        const int x0 = block_of(m_eye.x - R, H.offs_x, m_bx), x1 = block_of(m_eye.x + R, H.offs_x, m_bx);
-        const int z0 = block_of(m_eye.z - R, H.offs_z, m_bz), z1 = block_of(m_eye.z + R, H.offs_z, m_bz);
-
+        int x0, x1, z0, z1;
+        BlockRange(R, x0, x1, z0, z1);
         for (int bz = z0; bz <= z1; ++bz)
         {
             for (int bx = x0; bx <= x1; ++bx)
@@ -977,7 +978,7 @@ void DetailGPU::Calc()
         }
 
         // The nearest point of the cluster and its farthest against the card distance
-        const float d_far = distance_to_far(m_eye, C.box);
+        const float d2_far = v.lists & page_view ? distance_to_far_sqr(m_eye, C.box) : 0.f;
         for (u64 m = C.types; m; m &= m - 1)
         {
             const u32 t = std::countr_zero(m);
@@ -985,7 +986,7 @@ void DetailGPU::Calc()
             {
                 if (_sqr(v.d) <= m_card_d2[t])
                     m_type_count[t] += blades;
-                if (_sqr(d_far) > m_card_d2[t])
+                if (d2_far > m_card_d2[t])
                     m_type_count[card_lists * types + t] += blades;
             }
             m_type_count[shadow_lists * types + t] += shadow_pages * page_blades;
