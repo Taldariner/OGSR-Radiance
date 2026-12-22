@@ -193,6 +193,12 @@ void CDetail::Load(IReader* S, LPCSTR texture)
 
     bv_bb.getsphere(bv_sphere.P, bv_sphere.R);
 
+    // TEMP: the geometry of the detail models
+    Msg("~ detail model [%s] [%s] flags %u scale %.3f..%.3f verts %u bb %.3f %.3f %.3f .. %.3f %.3f %.3f", fnS, fnT, m_Flags.get(), m_fMinScale, m_fMaxScale, number_vertices,
+        bv_bb.min.x, bv_bb.min.y, bv_bb.min.z, bv_bb.max.x, bv_bb.max.y, bv_bb.max.z);
+    for (u32 i = 0; i < number_vertices; i++)
+        Msg("~ dv %.3f %.3f %.3f %.3f %.3f", vertices[i].P.x, vertices[i].P.y, vertices[i].P.z, vertices[i].u, vertices[i].v);
+
     Optimize();
 
     LoadGeom();
