@@ -18,7 +18,7 @@ constexpr float shrink_width = 0.3f; // fraction of the density threshold over w
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 constexpr float shadow_fade = 0.5f; // fraction of the half size of the cascade over which the density of the sun shadows goes to 0
 constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many frames
-constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
+constexpr float far_check = 200.f; // m: blocks farther than this: their clusters every 4th frame, out of sight every 16th
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
 
@@ -874,9 +874,13 @@ void DetailGPU::Calc()
                 const bool in_view = view.testAABB(&B.vis.box.min.x, block_mask) != fcvNone && RImplementation.HOM.visible(B.vis);
                 const bool in_shadow = m_shadows && ShadowFade(B.vis.box, db) > 0.f;
                 // Out of sight: every 4th frame, far blocks every 16th (their need changes slowly), spread over the frames
-                const u32 period_mask = db < far_check ? 3 : 15;
-                if (!in_view && !in_shadow && ((u32(bx + bz * 5) + Device.dwFrame) & period_mask) != 0)
+                const u32 phase = u32(bx + bz * 5) + Device.dwFrame;
+                if (!in_view && !in_shadow && (phase & (db < far_check ? 3 : 15)) != 0)
                     continue;
+                // The distances and the needs of the clusters: of a far block out of the shadows every 4th frame (they change slowly)
+                const bool refresh = db < far_check || in_shadow || (phase & 3) == 0 || Device.dwFrame - B.refreshed >= 4;
+                if (refresh)
+                    B.refreshed = Device.dwFrame;
 
                 const u32 cx_end = std::min(u32(bx + 1) * block_side, m_cx), cz_end = std::min(u32(bz + 1) * block_side, m_cz);
                 for (u32 cz = u32(bz) * block_side; cz < cz_end; ++cz)
@@ -884,27 +888,30 @@ void DetailGPU::Calc()
                     for (u32 cx = u32(bx) * block_side; cx < cx_end; ++cx)
                     {
                         const u32 id = cz * m_cx + cx;
-                        const Cluster& C = m_clusters[id];
+                        Cluster& C = m_clusters[id];
                         if (!C.types)
                             continue;
 
-                        const float d = distance_to_box(m_eye, C.box);
-                        if (d >= R)
+                        if (refresh)
+                        {
+                            C.d = distance_to_box(m_eye, C.box);
+                            C.need = C.d < R ? PagesNeeded(C.d) : 0;
+                            if (C.need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                                m_wanted.emplace_back(C.d, id);
+                        }
+                        if (C.d >= R)
                             continue;
 
-                        const u32 need = PagesNeeded(d);
-                        if (need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
-                            m_wanted.emplace_back(d, id);
-
+                        // A block all in the frustum: its clusters too
                         u32 lists{};
-                        if (u32 mask = block_mask; in_view && view.testAABB(&C.box.min.x, mask) != fcvNone)
+                        if (u32 mask = block_mask; in_view && (!block_mask || view.testAABB(&C.box.min.x, mask) != fcvNone))
                             lists |= page_view;
-                        const float shadow = in_shadow ? ShadowFade(C.box, d) : 0.f;
+                        const float shadow = in_shadow ? ShadowFade(C.box, C.d) : 0.f;
                         if (shadow > 0.f)
                             lists |= page_shadow;
 
                         if (lists)
-                            m_visible.push_back({d, id, lists, need, shadow});
+                            m_visible.push_back({C.d, id, lists, C.need, shadow});
                     }
                 }
             }

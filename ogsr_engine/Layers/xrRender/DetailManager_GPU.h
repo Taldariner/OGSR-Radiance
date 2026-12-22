@@ -88,12 +88,15 @@ private:
         Fbox box;
         u64 types{}; // detail models of its slots; 0: no grass
         u32 resident{u32(-1)}; // in m_residents
+        float d{}; // Calc: the camera distance, the pages needed (of a far block every 4th frame)
+        u32 need{};
     };
 
     struct Block // block_side x block_side clusters
     {
         vis_data vis;
         bool grass{};
+        u32 refreshed{u32(-4)}; // the frame of the distances of its clusters (never: 4 frames before 0)
     };
 
     struct Resident
