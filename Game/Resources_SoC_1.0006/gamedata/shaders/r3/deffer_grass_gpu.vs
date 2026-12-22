@@ -9,7 +9,7 @@
 
 cbuffer grass_gpu_draw
 {
-    float4 gg_draw; // flags (1: no waving, 2: cards, the far blades as one quad facing the camera), 1 / the near distance, the model's largest
+    float4 gg_draw; // flags (1: no waving, 2: cards, the far blades as one quad facing the camera), 1 / the near distance (0: no widening), the model's largest
                     // scale (with r__detail_scale), -
     float4 gg_draw_eye; // the camera of the cull, -
     float4 gg_light; // shadow of a light: its position, squared range (w <= 0: no light)

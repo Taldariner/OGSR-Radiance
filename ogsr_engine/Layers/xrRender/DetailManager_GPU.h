@@ -11,8 +11,8 @@
 // distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
 // The sun shadows have their own lists: the blades in the last cascade with grass (ssfx_grass_shadows.x) of the frame before, seen or
-// not, by the curve of the view from their own near distance (half the first cascade), to 0 towards the edges of the cascade
-// (ShadowFade).
+// not, all of them (as the engine draws its grass there), to 0 towards the edges of the cascade (ShadowFade). Their clusters hold
+// all their ranks (ShadowPages).
 
 #include "detailformat.h"
 
@@ -127,7 +127,7 @@ private:
         u32 cluster;
         u32 lists; // page_view, page_shadow
         u32 need; // pages (PagesNeeded)
-        float shadow; // ShadowFade
+        u32 shadow; // pages (ShadowPages)
     };
 
     CDetailManager& m_dm;
@@ -163,12 +163,8 @@ private:
     Fvector4 m_planes[6]{};
     u32 m_planes_n{};
     Fvector m_eye{};
-    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; their near distance (the
-    // view's curve from it: half the first cascade, where the shadows are sharpest; at most the view's); the camera distance in the units of
-    // the edge distance (ShadowFade); false: no grass in them
+    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; false: no grass in them
     Fvector4 m_shadow_box[2]{};
-    float m_shadow_near{};
-    float m_shadow_per_m{};
     bool m_shadows{};
 
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
@@ -252,7 +248,8 @@ private:
     void FitPool(float R); // m_near_target: the near distance that fits the radius into the pool (a part of the radius per frame)
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
-    float ShadowFade(const Fbox& box, float d) const; // the density factor of the sun shadows over a box (d: its camera distance)
+    float ShadowFade(const Fbox& box) const; // the density factor of the sun shadows over a box
+    u32 ShadowPages(const Fbox& box, float dist) const; // the pages of a cluster in the sun shadows, 0 out of them
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);

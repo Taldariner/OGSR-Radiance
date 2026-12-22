@@ -590,22 +590,19 @@ void DetailGPU::SunCascades(const sun::cascade* cascades)
     constexpr float k = 1.f / shadow_fade;
     m_shadow_box[0].set(M._11 * k, M._21 * k, M._31 * k, M._41 * k);
     m_shadow_box[1].set(M._12 * k, M._22 * k, M._32 * k, M._42 * k);
-    m_shadow_near = cascades[0].size * 0.5f;
-    m_shadow_per_m = k / m_shadow_near;
 }
 
-// The box nearest to the cascade centre (the Chebyshev distance in its x, y), as grass_gpu_cull.cs: > 0 in the cascade, at most 1. The
-// camera stands at the back edge of the cascade (fit to the view frustum from behind): the density fades towards the edges farther from
-// it than half the first cascade, d (the nearest of the box) in the units of the edge distance
-float DetailGPU::ShadowFade(const Fbox& box, const float d) const
+// The box nearest to the cascade centre (the Chebyshev distance in its x, y), as grass_gpu_cull.cs: > 0 in the cascade, at most 1
+float DetailGPU::ShadowFade(const Fbox& box) const
 {
     Fvector c, h;
     box.get_CD(c, h);
     float edge{};
     for (const Fvector4& r : m_shadow_box)
         edge = std::max(edge, std::abs(r.x * c.x + r.y * c.y + r.z * c.z + r.w) - std::abs(r.x * h.x) - std::abs(r.y * h.y) - std::abs(r.z * h.z));
-    return edge < 1.f / shadow_fade ? std::min(1.f / shadow_fade - std::min(edge, d * m_shadow_per_m), 1.f) : 0.f;
+    return std::clamp(1.f / shadow_fade - edge, 0.f, 1.f);
 }
+u32 DetailGPU::ShadowPages(const Fbox& box, const float dist) const { return m_shadows ? pages_of(Threshold(dist, flt_max) * ShadowFade(box)) : 0; }
 
 void DetailGPU::FreePages(Resident& r, const u32 keep)
 {
@@ -656,7 +653,7 @@ void DetailGPU::TrimResidents(const float R)
         const u32 i = m_trim_cursor;
         Resident& r = m_residents[i];
         const float d = distance_to_box(m_eye, m_clusters[r.cluster].box);
-        const u32 need = d > R * 1.1f ? 0 : PagesAhead(d);
+        const u32 need = d > R * 1.1f ? 0 : std::max(PagesAhead(d), ShadowPages(m_clusters[r.cluster].box, d));
         if (r.pages_n > (pressed ? need : need + need / 2 + 1) || need == 0)
             FreePages(r, need);
         if (!r.pages_n)
@@ -860,7 +857,6 @@ void DetailGPU::Calc()
     m_near = m_near > 0.f ? m_near + (m_near_target - m_near) * 0.1f : m_near_target;
     if (std::abs(m_near_target - m_near) < 0.005f * m_near_target)
         m_near = m_near_target;
-    m_shadow_near = std::min(m_shadow_near, m_near); // SunCascades sets it every frame
     TracyPlot("grass near", m_near);
 
     {
@@ -890,7 +886,7 @@ void DetailGPU::Calc()
 
                 u32 block_mask = view.getMask();
                 const bool in_view = view.testAABB(&B.vis.box.min.x, block_mask) != fcvNone && RImplementation.HOM.visible(B.vis);
-                const bool in_shadow = m_shadows && ShadowFade(B.vis.box, db) > 0.f;
+                const bool in_shadow = m_shadows && ShadowFade(B.vis.box) > 0.f;
                 // Out of sight: every 4th frame, far blocks every 16th (their need changes slowly), spread over the frames
                 const u32 period_mask = db < far_check ? 3 : 15;
                 if (!in_view && !in_shadow && ((u32(bx + bz * 5) + Device.dwFrame) & period_mask) != 0)
@@ -910,15 +906,14 @@ void DetailGPU::Calc()
                         if (d >= R)
                             continue;
 
-                        const u32 need = PagesNeeded(d);
-                        if (need > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+                        const u32 need = PagesNeeded(d), shadow = in_shadow ? ShadowPages(C.box, d) : 0;
+                        if (std::max(need, shadow) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                             m_wanted.emplace_back(d, id);
 
                         u32 lists{};
                         if (u32 mask = block_mask; in_view && view.testAABB(&C.box.min.x, mask) != fcvNone)
                             lists |= page_view;
-                        const float shadow = in_shadow ? ShadowFade(C.box, d) : 0.f;
-                        if (shadow > 0.f)
+                        if (shadow)
                             lists |= page_shadow;
 
                         if (lists)
@@ -962,7 +957,7 @@ void DetailGPU::Calc()
         {
             Cluster& C = m_clusters[g.cluster];
             const float d = distance_to_box(m_eye, C.box);
-            const u32 need = d < R ? PagesAhead(d) : 0;
+            const u32 need = d < R ? std::max(PagesAhead(d), ShadowPages(C.box, d)) : 0;
             if (need <= (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                 continue;
 
@@ -988,7 +983,7 @@ void DetailGPU::Calc()
         {
             const auto [d, id] = m_wanted[i];
             const Cluster& C = m_clusters[id];
-            if (PagesNeeded(d) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
+            if (std::max(PagesNeeded(d), ShadowPages(C.box, d)) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                 m_ground_request.push_back(id);
         }
         if (!m_ground_request.empty())
@@ -1004,14 +999,14 @@ void DetailGPU::Calc()
         if (C.resident == u32(-1))
             continue;
 
-        // The shadows fade towards the cascade edges: their pages only
+        // The pages of each list
         const Resident& r = m_residents[C.resident];
-        const u32 shadow_pages = v.lists & page_shadow ? std::min(r.pages_n, pages_of(Threshold(v.d, m_shadow_near) * v.shadow)) : 0;
-        const u32 pages = v.lists & page_view ? std::min(r.pages_n, v.need) : shadow_pages, blades = pages * page_blades;
+        const u32 view_pages = v.lists & page_view ? std::min(r.pages_n, v.need) : 0, shadow_pages = std::min(r.pages_n, v.shadow);
+        const u32 pages = std::max(view_pages, shadow_pages), blades = view_pages * page_blades;
         for (u32 p = 0; p < pages; ++p)
         {
             m_vis_pages.push_back(r.pages[p]);
-            m_vis_pages.push_back(p * page_blades | (p < shadow_pages ? v.lists : v.lists & ~page_shadow));
+            m_vis_pages.push_back(p * page_blades | (p < view_pages ? page_view : 0) | (p < shadow_pages ? page_shadow : 0));
         }
 
         // The nearest point of the cluster and its farthest against the card distance
@@ -1199,7 +1194,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_vp", Device.mFullTransform);
     cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), 0.f, 0.f);
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
-    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_shadow_per_m, m_near_fraction * _sqr(m_shadow_near), 0.f);
+    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_near_fraction, 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_shadow_box, m_shadow_box, sizeof m_shadow_box);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
@@ -1248,7 +1243,7 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
             cmd_list.set_c("gg_light", light_sphere);
         }
 
-        cmd_list.set_c("gg_draw", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(sun ? m_shadow_near : m_near, 1.f),
+        cmd_list.set_c("gg_draw", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), sun ? 0.f : 1.f / std::max(m_near, 1.f),
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale, 0.f);
         ID3DVertexBuffer* const vbs[]{cards ? m_card_vb : object.DetailVb, m_list};
         cmd_list.set_Format(&*m_decl);
