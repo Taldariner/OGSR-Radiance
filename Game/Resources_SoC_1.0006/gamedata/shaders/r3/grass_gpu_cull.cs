@@ -35,7 +35,7 @@ StructuredBuffer<uint2> gg_pages : register(t1); // pool page, first rank | list
 
 Texture2D<float> gg_tiles : register(t2); // grass_gpu_tiles.cs
 
-RWStructuredBuffer<uint> gg_list : register(u0);
+RWByteAddressBuffer gg_list : register(u0); // the instances of the lists (GG_INSTANCE)
 RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args per list, 5 uints
 
 // The size of a blade of rank fraction r against the threshold T (the curve without the near cap: the blades within the near distance keep
@@ -43,6 +43,18 @@ RWByteAddressBuffer gg_args : register(u1); // DrawIndexedInstancedIndirect args
 uint gg_size(const float T, const float r)
 {
     return r < gg_thin.x ? (uint)round(saturate((T - r) / T * gg_cull_misc.y) * 1023.0) : 0;
+}
+
+// A blade into a list within its capacity: hemi and yaw packed, its scale times its size
+void gg_put(const uint list, const uint slot, const float3 pos, const uint hemi_yaw, const uint normal, const float scale, const uint size)
+{
+    const float2 l = gg_lists[list].xy;
+    if (slot < (uint)l.y)
+    {
+        const uint at = ((uint)l.x + slot) * GG_INSTANCE;
+        gg_list.Store3(at, asuint(pos));
+        gg_list.Store2(at + 12, uint2(hemi_yaw | ((uint)round(scale * float(size) * (16383.0 / 1023.0)) << 18), normal));
+    }
 }
 
 // The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
@@ -91,11 +103,14 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         drawn = any(abs(L) > gg_cabin[3].xyz);
     }
 
+    // The random scale of the blade
+    const float4 tp = gg_types[type];
+    const float scale_rnd = lerp(tp.z, tp.w, gg_blade_scale(b));
+
     bool view = drawn && (page.y & GG_PAGE_VIEW);
     if (view)
     {
-        const float4 tp = gg_types[type];
-        const float scale = lerp(tp.z, tp.w, gg_blade_scale(b)) * (float(size_q) * (1.0 / 1023.0));
+        const float scale = scale_rnd * (float(size_q) * (1.0 / 1023.0));
         const float3 c = b.pos + float3(0, tp.x * scale, 0);
         const float radius = tp.y * scale * GG_SWAY_MARGIN;
 
@@ -141,18 +156,10 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
             gg_args.InterlockedAdd(l * 20 + 4, gs_count[l], gs_first[l]);
     GroupMemoryBarrierWithGroupSync();
 
+    const uint hemi_yaw = ((b.a >> 6) & 255) | ((b.a >> 22) << 8);
+    const float scale_frac = scale_rnd / max(tp.w, 1e-6);
     if (view)
-    {
-        const uint slot = gs_first[view_list] + local_view;
-        const float2 list = gg_lists[view_list].xy;
-        if (slot < (uint)list.y)
-            gg_list[(uint)list.x + slot] = index | (size_q << 22);
-    }
+        gg_put(view_list, gs_first[view_list] + local_view, b.pos, hemi_yaw, b.b, scale_frac, size_q);
     if (shadow)
-    {
-        const uint slot = gs_first[shadow_list] + local_shadow;
-        const float2 list = gg_lists[shadow_list].xy;
-        if (slot < (uint)list.y)
-            gg_list[(uint)list.x + slot] = index | (size_shadow << 22);
-    }
+        gg_put(shadow_list, gs_first[shadow_list] + local_shadow, b.pos, hemi_yaw, b.b, scale_frac, size_shadow);
 }

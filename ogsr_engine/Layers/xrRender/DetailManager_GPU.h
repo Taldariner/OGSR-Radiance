@@ -2,9 +2,9 @@
 
 // GPU grass (r__grass_gpu 1). The blades of an 8 x 8 m cluster (4 x 4 detail slots) are generated once into a pool on the GPU
 // (grass_gpu_gen.cs: the rules of CDetailManager::cache_Decompress, the ground from the slot triangles given by the CPU); every frame
-// the CPU culls the clusters (frustum and HOM per 64 m block, frustum per cluster) and grass_gpu_cull.cs picks the visible blades (in the frustum, not behind the geometry drawn
-// before them) into a list per detail model, drawn by DrawIndexedInstancedIndirect (deffer_grass_gpu.vs). Nothing per blade on the CPU,
-// nothing copied per frame.
+// the CPU culls the clusters (frustum and HOM per 64 m block, frustum per cluster) and grass_gpu_cull.cs copies the visible blades (in the
+// frustum, not behind the geometry drawn before them) into a list per detail model, drawn by DrawIndexedInstancedIndirect with the list as
+// the instance stream (deffer_grass_gpu.vs reads no buffer: the input assembler gives every vertex its blade). Nothing per blade on the CPU.
 //
 // The cells of a cluster have ranks (bit-reversed Morton, grass_gpu.h): the density is the fraction of the ranks drawn, r__detail_density
 // up to the near distance, then falling as (near / d)^2 to 0 at r__detail_radius (Threshold). A cluster holds the ranks it needs at its
@@ -40,7 +40,7 @@ public:
     static constexpr u32 max_slot_tris = 1024;
     static constexpr u32 max_gen_tris = 131072; // per frame
     static constexpr u32 max_gen_jobs = 64; // per frame
-    static constexpr u32 max_pool_pages = 65535; // u16 page numbers; the list entry keeps 22 bits of the pool index
+    static constexpr u32 max_pool_pages = 65535; // u16 page numbers
     static constexpr u32 args_stride = 5 * sizeof(u32);
     static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
     static constexpr u32 depth_element = 4; // details_gpu.s l_special: the shadow maps
@@ -57,6 +57,7 @@ public:
         u32 a, b;
     };
     static_assert(sizeof(Blade) == 20);
+    static constexpr u32 instance_size = 20; // grass_gpu.h GG_INSTANCE: a blade in a list
 
     struct SlotIn // grass_gpu_gen.cs gg_slot_in
     {
@@ -206,13 +207,12 @@ private:
     ID3D11UnorderedAccessView* m_pool_uav{};
     ID3D11Buffer* m_pool_old{}; // the pool before it grew: copied into the new one by the next Prepare
 
-    ID3D11Buffer* m_list{};
-    ID3D11ShaderResourceView* m_list_srv{};
+    ID3D11Buffer* m_list{}; // the instances of all the lists (stream 1 of m_decl)
     ID3D11UnorderedAccessView* m_list_uav{};
     u32 m_list_capacity{};
 
     ID3D11Buffer* m_args{};
-    ID3D11Buffer* m_args_empty{}; // m_args with no instances
+    u32 m_args_cpu[max_lists * 5]{}; // m_args with no instances: the index count, the first index and vertex, the first instance
     ID3D11UnorderedAccessView* m_args_uav{};
 
     ID3D11Buffer* m_pages{};
@@ -235,7 +235,7 @@ private:
     // The cards: a quad per detail model (4 vertices from 4 * model), its texture across it; drawn beyond m_card_d2
     ID3D11Buffer* m_card_vb{};
     ID3D11Buffer* m_card_ib{};
-    ref_geom m_card_geom;
+    ref_declaration m_decl; // decl_gpu
     float m_card_d2[max_types]{}; // squared distance (Calc)
 
     void FillHoles();

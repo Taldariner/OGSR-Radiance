@@ -31,7 +31,6 @@ void CDetail::Unload()
     shader.destroy();
     shader_gpu.destroy();
     DetailGeom.destroy();
-    GeomGPU.destroy();
     _RELEASE(DetailVb);
     _RELEASE(DetailIb);
 }
@@ -127,7 +126,6 @@ void CDetail::LoadGeom()
     DXUT_SetDebugName(DetailIb, "CDetail IB");
 
     DetailGeom.create(dwDecl, DetailVb, DetailIb);
-    GeomGPU.create(dwDeclGPU, DetailVb, DetailIb);
 
     constexpr size_t last_it = FVF::GetDeclLength(dwDecl) - 1;
     for (size_t it{2}; it <= last_it; ++it)

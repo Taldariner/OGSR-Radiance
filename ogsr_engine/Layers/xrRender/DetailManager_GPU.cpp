@@ -11,7 +11,16 @@ extern float ps_current_detail_scale;
 
 namespace
 {
-constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above the grass VS textures
+// The vertices of a model or of the cards (stream 0) and the blade from the list (stream 1, per instance: grass_gpu.h GG_INSTANCE); the
+// class of the instance stream and its integer words are set on the declaration (CreateCards): D3D9 declarations have neither
+constexpr D3DVERTEXELEMENT9 decl_gpu[]{
+    {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+    {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+    {1, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
+    {1, 12, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 1},
+    D3DDECL_END(),
+};
+constexpr u32 vertex_size = sizeof(DetailVertData); // the card vertex too
 constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
@@ -155,7 +164,7 @@ DetailGPU::DetailGPU(CDetailManager& dm)
     }
     for (const auto& object : m_dm.objects)
     {
-        if (!object.shader_gpu || !object.shader_gpu->E[depth_element] || !object.GeomGPU)
+        if (!object.shader_gpu || !object.shader_gpu->E[depth_element])
         {
             Msg("! [%s] a detail model has no GPU shader: the CPU grass", __FUNCTION__);
             return;
@@ -195,16 +204,13 @@ DetailGPU::~DetailGPU()
     _RELEASE(m_pool_uav);
     _RELEASE(m_pool);
     _RELEASE(m_pool_old);
-    _RELEASE(m_list_srv);
     _RELEASE(m_list_uav);
     _RELEASE(m_list);
     _RELEASE(m_args_uav);
     _RELEASE(m_args);
-    _RELEASE(m_args_empty);
     _RELEASE(m_tiles_srv);
     _RELEASE(m_tiles_uav);
     _RELEASE(m_tiles);
-    m_card_geom.destroy();
     _RELEASE(m_card_vb);
     _RELEASE(m_card_ib);
     _RELEASE(m_pages_srv);
@@ -220,20 +226,18 @@ bool DetailGPU::CreateResources()
     if (!GrowPool(pool_pages_start))
         return false;
 
-    // The indirect args with no instances, Cull starts from them every frame: the index count of each model; a card is a quad, its 4
-    // vertices from 4 * model
+    // The indirect args with no instances (Cull: the first instance of each list, then the instance counts): the index count of each model;
+    // a card is a quad, its 4 vertices from 4 * model
     const u32 types = u32(m_dm.objects.size());
-    u32 args[max_lists * 5]{};
     for (u32 t = 0; t < types; ++t)
     {
         for (u32 g = 0; g < list_groups; ++g)
-            args[(g * types + t) * 5] = m_dm.objects[t].number_indices;
-        args[(card_lists * types + t) * 5] = 6;
-        args[(card_lists * types + t) * 5 + 3] = 4 * t;
+            m_args_cpu[(g * types + t) * 5] = m_dm.objects[t].number_indices;
+        m_args_cpu[(card_lists * types + t) * 5] = 6;
+        m_args_cpu[(card_lists * types + t) * 5 + 3] = 4 * t;
     }
     constexpr u32 args_misc = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
     m_args = create_buffer(m_lists * args_stride, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, args_misc, 0, "grass args");
-    m_args_empty = create_buffer(m_lists * args_stride, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, args_misc, 0, "grass args empty", args);
     m_args_uav = create_uav(m_args, m_lists * args_stride / sizeof(u32), true);
 
     const u32 slots_in = max_gen_jobs * cluster_side * cluster_side;
@@ -242,12 +246,12 @@ bool DetailGPU::CreateResources()
     m_tris_in = create_buffer(max_gen_tris * sizeof(TriIn), D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(TriIn), "grass tris");
     m_tris_in_srv = create_srv(m_tris_in, max_gen_tris);
 
-    return m_args_empty && m_args_uav && m_slots_in_srv && m_tris_in_srv;
+    return m_args_uav && m_slots_in_srv && m_tris_in_srv;
 }
 
 bool DetailGPU::CreateCards()
 {
-    struct Vertex // dwDeclGPU
+    struct Vertex // decl_gpu, stream 0
     {
         float x, y, z, u, v, unused;
     };
@@ -287,7 +291,15 @@ bool DetailGPU::CreateCards()
     if (!m_card_vb || !m_card_ib)
         return false;
 
-    m_card_geom.create(dwDeclGPU, m_card_vb, m_card_ib);
+
+    m_decl = DEV->_CreateDecl(decl_gpu);
+    for (const u32 e : {2u, 3u})
+    {
+        D3D11_INPUT_ELEMENT_DESC& d = m_decl->dx10_dcl_code[e];
+        d.InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA;
+        d.InstanceDataStepRate = 1;
+    }
+    m_decl->dx10_dcl_code[3].Format = DXGI_FORMAT_R32G32_UINT;
     return true;
 }
 
@@ -313,8 +325,19 @@ bool DetailGPU::EnsureList(const u32 size)
     if (size <= m_list_capacity)
         return true;
     const u32 capacity = std::max(size * 2, 1u << 20); // grown rarely: a new buffer in a frame is a hitch
-    if (!replace_structured(capacity, sizeof(u32), D3D11_USAGE_DEFAULT, "grass list", m_list, m_list_srv, &m_list_uav))
+    // Written by the cull, read by the input assembler: a raw buffer (D3D11 binds no structured one as vertices)
+    ID3D11Buffer* list = create_buffer(capacity * instance_size, D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT,
+                                       D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0, "grass list");
+    ID3D11UnorderedAccessView* uav = create_uav(list, capacity * instance_size / sizeof(u32), true);
+    if (!uav)
+    {
+        _RELEASE(list);
         return false;
+    }
+    _RELEASE(m_list_uav);
+    _RELEASE(m_list);
+    m_list = list;
+    m_list_uav = uav;
     m_list_capacity = capacity;
     return true;
 }
@@ -1029,11 +1052,6 @@ void DetailGPU::Prepare(CBackend& cmd_list)
 
     auto* context = HW.get_context(cmd_list.context_id);
 
-    // The pool and the list are written now: not bound to the VS since the last grass pass
-    cmd_list.SRVSManager.SetVSResource(vs_pool_slot, nullptr);
-    cmd_list.SRVSManager.SetVSResource(vs_list_slot, nullptr);
-    cmd_list.SRVSManager.Apply(cmd_list.context_id);
-
     // The pool grew: its blades into the new one, before the jobs write the new pages
     if (m_pool_old)
     {
@@ -1096,7 +1114,9 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     const u32 pages_n = m_vis_pages.size() / 2;
     if (!pages_n)
         return;
-    context->CopyResource(m_args, m_args_empty);
+    for (u32 l = 0; l < m_lists; ++l)
+        m_args_cpu[l * 5 + 4] = m_type_base[l]; // StartInstanceLocation: the first instance of the list
+    context->UpdateSubresource(m_args, 0, nullptr, m_args_cpu, 0, 0);
 
     const u32 tiles_w = (width + tile_size - 1) / tile_size, tiles_h = (height + tile_size - 1) / tile_size;
     if (tiles_w != m_tiles_w || tiles_h != m_tiles_h)
@@ -1202,6 +1222,7 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
     const u32 types = u32(m_dm.objects.size());
     const u32 element = shadows ? depth_element : 0;
     const SPass* last_pass{};
+    constexpr u32 strides[]{vertex_size, instance_size}, offsets[]{0, 0};
     for (u32 i = 0; i < (sun ? 1 : 2) * types; ++i)
     {
         const u32 t = i % types, group = i / types; // the view, then the cards
@@ -1215,21 +1236,16 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
         {
             last_pass = pass._get();
             CDetailManager::SetupCBuffer(cmd_list, pass, shadows);
-            // After the textures of the pass: they clear the VS stages above theirs
-            cmd_list.SRVSManager.SetVSResource(vs_pool_slot, m_pool_srv);
-            cmd_list.SRVSManager.SetVSResource(vs_list_slot, m_list_srv);
             cmd_list.set_c("gg_draw_eye", m_eye.x, m_eye.y, m_eye.z, 0.f);
             cmd_list.set_c("gg_light", light_sphere);
         }
 
-        cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
-                       object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(sun ? m_shadow_near : m_near, 1.f), 0.f, 0.f);
-        cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
+        cmd_list.set_c("gg_draw", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(sun ? m_shadow_near : m_near, 1.f),
+                       object.m_fMaxScale * 0.9f * ps_current_detail_scale, 0.f);
+        ID3DVertexBuffer* const vbs[]{cards ? m_card_vb : object.DetailVb, m_list};
+        cmd_list.set_Format(&*m_decl);
+        cmd_list.set_Vertices_Forced(2, vbs, strides, offsets);
+        cmd_list.set_Indices(cards ? m_card_ib : object.DetailIb);
         cmd_list.RenderIndirect(m_args, list * args_stride);
     }
-
-    // Unbound with the next draw: the pool and the list are written by the next frame's compute
-    cmd_list.SRVSManager.SetVSResource(vs_pool_slot, nullptr);
-    cmd_list.SRVSManager.SetVSResource(vs_list_slot, nullptr);
 }
