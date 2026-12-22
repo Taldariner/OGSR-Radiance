@@ -11,7 +11,7 @@
 // distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
 // The sun shadows have their own lists: the blades around the camera up to the last cascade with grass (ssfx_grass_shadows.x), seen or
-// not, shrinking to 0 towards its edge.
+// not, by the same curve with the near distance of the first cascade (ShadowPages), to 0 towards the edge of the last.
 
 #include "detailformat.h"
 
@@ -156,6 +156,7 @@ private:
     u32 m_planes_n{};
     Fvector m_eye{};
     float m_shadow_radius{}; // 0: no grass in the sun shadows
+    float m_shadow_near{}; // the near distance of the shadows: the first cascade, at most m_near
 
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
     // distance, each wider as d / near; to 0 at the radius. The near distance is the farthest that fits the radius into the pool (FitPool),
@@ -238,6 +239,7 @@ private:
     u32 PagesNeeded(float dist) const;
     u32 PagesAhead(float dist) const; // PagesNeeded gen_ahead closer
     float ShadowRadius() const;
+    u32 ShadowPages(float dist) const; // PagesNeeded of the sun shadows
     void TrimResidents(float R);
     void FreePages(Resident& r, u32 keep);
     void RemoveResident(u32 index);

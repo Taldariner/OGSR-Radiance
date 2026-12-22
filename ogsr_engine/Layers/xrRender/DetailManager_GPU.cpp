@@ -17,7 +17,7 @@ constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above 
 constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
-constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the blades in the shadows shrink to 0
+constexpr float shadow_fade = 0.5f; // fraction of the sun shadow radius over which the density of the shadows goes to 0
 constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many frames
 constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
@@ -556,6 +556,12 @@ float DetailGPU::ShadowRadius() const
     return sizes[last] * 0.5f;
 }
 
+// The curve of grass_gpu_cull.cs for the shadows
+u32 DetailGPU::ShadowPages(const float dist) const
+{
+    return pages_of(Threshold(dist, m_shadow_near) * std::min((m_shadow_radius - dist) / (shadow_fade * m_shadow_radius), 1.f));
+}
+
 void DetailGPU::FreePages(Resident& r, const u32 keep)
 {
     while (r.pages_n > keep)
@@ -811,6 +817,7 @@ void DetailGPU::Calc()
     m_near = m_near > 0.f ? m_near + (m_near_target - m_near) * 0.1f : m_near_target;
     if (std::abs(m_near_target - m_near) < 0.005f * m_near_target)
         m_near = m_near_target;
+    m_shadow_near = std::min({ps_ssfx_shadow_cascades.x * 0.5f, m_shadow_radius, m_near});
     TracyPlot("grass near", m_near);
 
     {
@@ -959,12 +966,14 @@ void DetailGPU::Calc()
         if (C.resident == u32(-1))
             continue;
 
+        // The shadows need fewer ranks than the view: their pages only
         const Resident& r = m_residents[C.resident];
-        const u32 pages = std::min(r.pages_n, v.need), blades = pages * page_blades;
+        const u32 shadow_pages = v.lists & page_shadow ? std::min(r.pages_n, ShadowPages(v.d)) : 0;
+        const u32 pages = v.lists & page_view ? std::min(r.pages_n, v.need) : shadow_pages, blades = pages * page_blades;
         for (u32 p = 0; p < pages; ++p)
         {
             m_vis_pages.push_back(r.pages[p]);
-            m_vis_pages.push_back(p * page_blades | v.lists);
+            m_vis_pages.push_back(p * page_blades | (p < shadow_pages ? v.lists : v.lists & ~page_shadow));
         }
 
         // The nearest point of the cluster and its farthest against the card distance
@@ -979,8 +988,7 @@ void DetailGPU::Calc()
                 if (_sqr(d_far) > m_card_d2[t])
                     m_type_count[card_lists * types + t] += blades;
             }
-            if (v.lists & page_shadow)
-                m_type_count[shadow_lists * types + t] += blades;
+            m_type_count[shadow_lists * types + t] += shadow_pages * page_blades;
         }
     }
 
@@ -1154,7 +1162,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_vp", Device.mFullTransform);
     cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), 0.f, 0.f);
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
-    cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, 0.f, 0.f);
+    cmd_list.set_c("gg_shadow", S, S > 0.f ? 1.f / (shadow_fade * S) : 0.f, m_near_fraction * _sqr(m_shadow_near), 0.f);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
     cmd_list.set_ConstantDirect(c_cards, m_card_d2, sizeof m_card_d2);
@@ -1206,7 +1214,7 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
 
         cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(m_near, 1.f), 0.f, 0.f);
+        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(sun ? m_shadow_near : m_near, 1.f), 0.f, 0.f);
         cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
         cmd_list.RenderIndirect(m_args, list * args_stride);
     }
