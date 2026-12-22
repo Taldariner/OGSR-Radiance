@@ -31,6 +31,7 @@
 #include "phworld.h"
 #include "../xrcdb/xr_collide_defs.h"
 #include "script_rq_result.h"
+#include "../xr_3da/gamemtllib.h" // TEMP
 #include "monster_community.h"
 #include "GamePersistent.h"
 #include "EffectorBobbing.h"
@@ -415,6 +416,10 @@ script_rq_result PerformRayQuery(Fvector start, Fvector dir, float range, collid
     if (Level().ObjectSpace.RayPick(start, dir, range, tgt, RQ, obj))
     {
         res.set_result(RQ);
+        // TEMP: the material of a static hit
+        if (!RQ.O)
+            Msg("~ ray hit %.2f %.2f %.2f material [%s]", start.x, start.y - RQ.range, start.z,
+                GMLib.GetMaterialByIdx(Level().ObjectSpace.GetStaticTris()[RQ.element].material)->m_Name.c_str());
     }
     return res;
 }
