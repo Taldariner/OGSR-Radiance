@@ -209,7 +209,7 @@ void CDetailManager::Load()
     // The ground of the grass: not passable, not a tree (the collision of a trunk near the roots would hold the grass above the ground)
     m_ground_mtl.clear();
     for (auto it = GMLib.FirstMaterial(); it != GMLib.LastMaterial(); ++it)
-        m_ground_mtl.push_back(!(*it)->Flags.test(SGameMtl::flPassable) && !strstr((*it)->m_Name.c_str(), "tree"));
+        m_ground_mtl.push_back(!(*it)->Flags.test(SGameMtl::flPassable) && !std::string_view{(*it)->m_Name.c_str()}.starts_with("materials\\tree"));
 
     // Initialize 'vis' and 'cache'
     m_visibles.resize(objects.size());
@@ -218,10 +218,6 @@ void CDetailManager::Load()
 
     // Make dither matrix
     bwdithermap(2, dither);
-
-    m_gpu = xr_new<DetailGPU>(*this);
-    if (!m_gpu->ok())
-        xr_delete(m_gpu);
 }
 
 void CDetailManager::Unload()
@@ -501,6 +497,9 @@ void CDetailManager::PrepareGPU(CBackend& cmd_list)
 
     WaitCalculation();
 
+    // Made the first time it is on (nothing of it while the CPU grass is used); failed: kept, not ok, the CPU grass
+    if (ps_r__grass_gpu && !m_gpu)
+        m_gpu = xr_new<DetailGPU>(*this);
     if (m_gpu_active)
         m_gpu->Prepare(cmd_list);
 }
@@ -548,7 +547,7 @@ void CDetailManager::MT_CALC()
     ZoneScoped;
 
     // GPU grass: the CPU cache is not kept up, rebuilt when the CPU grass is back
-    const bool gpu = m_gpu && ps_r__grass_gpu;
+    const bool gpu = ps_r__grass_gpu && m_gpu && m_gpu->ok();
     if (gpu != m_gpu_active)
     {
         m_gpu_active = gpu;

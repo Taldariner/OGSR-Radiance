@@ -594,18 +594,9 @@ public:
     
     IC void set_CS_Samplers(const xr_vector<u32>& samplers) const { SSManager.CSApplySamplers(context_id, samplers, true); }
 
-    ICF void set_CS_Texture(const u32 slot, const ref_rt& rt)
-    {
-        SRVSManager.SetCSResource(slot, rt->pTexture->get_SRView());
-        cs_srv_count = _max(cs_srv_count, slot + 1);
-    }
+    ICF void set_CS_Texture(const u32 slot, const ref_rt& rt) { set_CS_SRV(slot, rt->pTexture->get_SRView()); }
 
-    ICF void set_CS_UAV(const u32 slot, const ref_rt& rt, const u32 mip = 0)
-    {
-        VERIFY(slot < std::size(cs_uavs));
-        cs_uavs[slot] = rt->get_UAV(mip);
-        cs_uav_count = _max(cs_uav_count, slot + 1);
-    }
+    ICF void set_CS_UAV(const u32 slot, const ref_rt& rt, const u32 mip = 0) { set_CS_UAV(slot, rt->get_UAV(mip)); }
 
     // Buffers (the GPU grass)
     ICF void set_CS_SRV(const u32 slot, ID3D11ShaderResourceView* srv)

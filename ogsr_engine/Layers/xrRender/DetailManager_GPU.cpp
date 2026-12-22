@@ -7,7 +7,6 @@
 
 #include <bit>
 
-extern float ps_current_detail_density;
 extern float ps_current_detail_scale;
 
 namespace
@@ -143,7 +142,7 @@ bool shader_exists(LPCSTR file)
 DetailGPU::DetailGPU(CDetailManager& dm)
     : m_dm(dm)
 {
-    if (!shader_exists("details_gpu.s") || !shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("grass_gpu_tiles.cs") ||
+    if (!shader_exists("grass_gpu_gen.cs") || !shader_exists("grass_gpu_cull.cs") || !shader_exists("grass_gpu_tiles.cs") ||
         !shader_exists("deffer_grass_gpu.vs"))
     {
         Msg("! [%s] the shaders of the GPU grass are missing: the CPU grass", __FUNCTION__);
@@ -248,9 +247,9 @@ bool DetailGPU::CreateResources()
 
 bool DetailGPU::CreateCards()
 {
-    struct Vertex // CDetail::LoadGeom
+    struct Vertex // dwDeclGPU
     {
-        float x, y, z, u, v, frac;
+        float x, y, z, u, v, unused;
     };
     Vertex vertices[max_types * 4]{};
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
@@ -274,13 +273,12 @@ bool DetailGPU::CreateCards()
         // The top of the texture where the model is the highest
         const bool flip = v_top - v0 > v1 - v_top;
         const float vt = flip ? v1 : v0, vb = flip ? v0 : v1;
-        const float h = bb.max.y - bb.min.y, w = 0.5f * std::max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
-        const float ft = h > 0.f ? bb.max.y / h : 0.f, fb = h > 0.f ? bb.min.y / h : 0.f;
+        const float w = 0.5f * std::max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
         Vertex* q = vertices + t * 4;
-        q[0] = {-w, bb.max.y, 0.f, u0, vt, ft};
-        q[1] = {w, bb.max.y, 0.f, u1, vt, ft};
-        q[2] = {-w, bb.min.y, 0.f, u0, vb, fb};
-        q[3] = {w, bb.min.y, 0.f, u1, vb, fb};
+        q[0] = {-w, bb.max.y, 0.f, u0, vt};
+        q[1] = {w, bb.max.y, 0.f, u1, vt};
+        q[2] = {-w, bb.min.y, 0.f, u0, vb};
+        q[3] = {w, bb.min.y, 0.f, u1, vb};
     }
     constexpr u16 indices[6]{0, 1, 2, 2, 1, 3};
 
@@ -289,12 +287,7 @@ bool DetailGPU::CreateCards()
     if (!m_card_vb || !m_card_ib)
         return false;
 
-    static constexpr D3DVERTEXELEMENT9 decl[]{
-        {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-        {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
-        D3DDECL_END(),
-    };
-    m_card_geom.create(decl, m_card_vb, m_card_ib);
+    m_card_geom.create(dwDeclGPU, m_card_vb, m_card_ib);
     return true;
 }
 
@@ -553,8 +546,8 @@ u32 DetailGPU::PagesNeeded(const float dist) const { return pages_of(Threshold(d
 
 u32 DetailGPU::PagesAhead(const float dist) const { return PagesNeeded(std::max(dist - gen_ahead, 0.f)); }
 
-// The blades in the sun shadows: the last cascade with grass (render_sun::render_cascade); of this frame, for the next (its Calc runs
-// along the sun of the frame)
+// The blades in the sun shadows: the last cascade with grass (render_sun::render_cascade) of this frame, read by the Calc and the Cull
+// of the next
 void DetailGPU::SunCascades(const sun::cascade* cascades)
 {
     m_shadows = cascades && ps_r2_ls_flags.test(R2FLAG_SUN_DETAILS);
@@ -766,8 +759,7 @@ bool DetailGPU::AddJob(const Ground& g, Resident& r, const u32 pages_to)
         }
         return false;
     }
-    if (m_jobs.size() == max_gen_jobs || m_gen_tris.size() + g.tri_count > max_gen_tris)
-        return false;
+    VERIFY(m_jobs.size() < max_gen_jobs && m_gen_tris.size() + g.tri_count <= max_gen_tris); // a task's ground: at most these
 
     Job& job = m_jobs.emplace_back();
     job.cluster = g.cluster;
@@ -824,7 +816,7 @@ void DetailGPU::Calc()
     m_fade_inv = 1.f / (radius_fade * R);
 
     // The card distance of a model: its typical blade card_pixels tall on the screen; a model of one quad has no cards
-    const float pixels_per_m = Device.mProject._22 * 0.5f * float(Device.dwHeight) / card_pixels;
+    const float pixels_per_m = Device.mProjectSaved._22 * 0.5f * float(Device.dwHeight) / card_pixels;
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];
@@ -847,7 +839,7 @@ void DetailGPU::Calc()
 
     // Clusters in the radius, block by block: the ones to cull for the view (frustum, HOM of the block; nearest first) and for the sun
     // shadows (in the cascade), the ones short of ranks (to generate, seen or not: no pop-in when the camera turns; out of sight checked
-    // every 4th frame)
+    // every 4th frame, far blocks every 16th)
     m_visible.clear();
     m_wanted.clear();
     {
@@ -1049,7 +1041,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
         _RELEASE(m_pool_old);
     }
 
-    if (!m_jobs.empty())
+    if (!m_jobs_done)
     {
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(context->Map(m_slots_in, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
@@ -1100,9 +1092,12 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
 
     auto* context = HW.get_context(cmd_list.context_id);
 
+    // No pages: every list count 0, the args not read
+    const u32 pages_n = m_vis_pages.size() / 2;
+    if (!pages_n)
+        return;
     context->CopyResource(m_args, m_args_empty);
 
-    const u32 pages_n = m_vis_pages.size() / 2;
     const u32 tiles_w = (width + tile_size - 1) / tile_size, tiles_h = (height + tile_size - 1) / tile_size;
     if (tiles_w != m_tiles_w || tiles_h != m_tiles_h)
     {
@@ -1126,7 +1121,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
         m_tiles_w = tiles_w;
         m_tiles_h = tiles_h;
     }
-    if (!pages_n || !m_tiles_srv || !m_tiles_uav)
+    if (!m_tiles_srv || !m_tiles_uav)
         return;
 
     {

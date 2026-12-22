@@ -2,6 +2,13 @@
 
 #include "IRenderDetailModel.h"
 
+// GPU grass: the vertices of a model and of the cards (DetailGPU), the instance from the blade pool (deffer_grass_gpu.vs)
+inline constexpr D3DVERTEXELEMENT9 dwDeclGPU[]{
+    {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+    {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
+    D3DDECL_END()
+};
+
 class ECORE_API CDetail : public IRender_DetailModel
 {
     void LoadGeom();

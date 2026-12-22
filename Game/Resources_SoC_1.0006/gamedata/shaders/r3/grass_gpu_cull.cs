@@ -5,7 +5,8 @@
 //   a blade shrinks to 0: blades never pop.
 //   Lists: the view (pages of the clusters in the frustum, the blades in it and not behind the geometry drawn so far: grass_gpu_tiles.cs;
 //   beyond the card distance of their detail model in the list of its cards) and the sun shadows (pages of the clusters in the last cascade
-//   with grass, seen or not): the same curve, to 0 towards the cascade edges, so they never pop either.
+//   with grass, seen or not): the same curve from their own near distance (gg_shadow.z), to 0 towards the cascade edges, so they never
+//   pop either.
 
 #include "grass_gpu.h"
 

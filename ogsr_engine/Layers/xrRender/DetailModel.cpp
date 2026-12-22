@@ -1,5 +1,4 @@
 #include "stdafx.h"
-#include "dxRenderDeviceRender.h"
 #include "detailmodel.h"
 #include <Utilities\FlexibleVertexFormat.h>
 
@@ -12,13 +11,6 @@ constexpr D3DVERTEXELEMENT9 dwDecl[]{
     {1, 32, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 2},
     {1, 48, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 3},
     {1, 64, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 4},
-    D3DDECL_END()
-};
-
-// GPU grass: the instance comes from the blade pool (deffer_grass_gpu.vs)
-constexpr D3DVERTEXELEMENT9 dwDeclGPU[]{
-    {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-    {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
     D3DDECL_END()
 };
 

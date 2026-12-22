@@ -22,7 +22,7 @@ StructuredBuffer<uint> gg_list : register(t7);
 struct v_grass_gpu
 {
     float4 pos : POSITION; // (float,float,float,1)
-    float4 misc : NORMAL; // (u,v,frac,0)
+    float4 misc : NORMAL; // (u,v,-,1)
     uint iid : SV_InstanceID;
 };
 

@@ -2,7 +2,7 @@
 
 // GPU grass (r__grass_gpu 1). The blades of an 8 x 8 m cluster (4 x 4 detail slots) are generated once into a pool on the GPU
 // (grass_gpu_gen.cs: the rules of CDetailManager::cache_Decompress, the ground from the slot triangles given by the CPU); every frame
-// the CPU culls the clusters (frustum, HOM) and grass_gpu_cull.cs picks the visible blades (in the frustum, not behind the geometry drawn
+// the CPU culls the clusters (frustum and HOM per 64 m block, frustum per cluster) and grass_gpu_cull.cs picks the visible blades (in the frustum, not behind the geometry drawn
 // before them) into a list per detail model, drawn by DrawIndexedInstancedIndirect (deffer_grass_gpu.vs). Nothing per blade on the CPU,
 // nothing copied per frame.
 //
@@ -11,7 +11,8 @@
 // distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
 // The sun shadows have their own lists: the blades in the last cascade with grass (ssfx_grass_shadows.x) of the frame before, seen or
-// not, by the curve of the view, to 0 towards the edges of the cascade (ShadowFade).
+// not, by the curve of the view from their own near distance (half the first cascade), to 0 towards the edges of the cascade
+// (ShadowFade).
 
 #include "detailformat.h"
 
