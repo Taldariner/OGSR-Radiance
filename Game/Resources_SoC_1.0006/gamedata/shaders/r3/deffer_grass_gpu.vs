@@ -23,18 +23,16 @@ struct v_grass_gpu
     uint2 b_data : COLOR1; // hemi, yaw, scale (of gg_draw.z); the ground normal
 };
 
-// v2p_grass with the normal of the ground not interpolated (deffer_grass_gpu.ps); the shadow maps (deffer_grass_gpu_depth.vs) need where the blade is only
+// The shadow maps (deffer_grass_gpu_depth.vs) need where the blade is only
+#ifdef GG_DEPTH
 struct v2p_grass_gpu
 {
     float2 tcdh : TEXCOORD0;
-#ifndef GG_DEPTH
-    float4 position : TEXCOORD1;
-    nointerpolation float4 N : TEXCOORD2; // the same over the blade
-    float4 hpos_curr : TEXCOORD8;
-    float4 hpos_old : TEXCOORD9;
-#endif
     float4 hpos : SV_Position;
 };
+#else
+#define v2p_grass_gpu v2p_grass
+#endif
 
 v2p_grass_gpu main(v_grass_gpu v)
 {
@@ -81,14 +79,12 @@ v2p_grass_gpu main(v_grass_gpu v)
 
     const v2p_grass g = grass_vs(m_xform, v.pos, v.misc, float(v.b_data.x & 255) * (1.0 / 255.0), 1.0, !(flags & 1), n);
 
+#ifdef GG_DEPTH
     v2p_grass_gpu O;
     O.tcdh = g.tcdh;
     O.hpos = g.hpos;
-#ifndef GG_DEPTH
-    O.position = g.position;
-    O.N = g.N;
-    O.hpos_curr = g.hpos_curr;
-    O.hpos_old = g.hpos_old;
-#endif
     return O;
+#else
+    return g;
+#endif
 }

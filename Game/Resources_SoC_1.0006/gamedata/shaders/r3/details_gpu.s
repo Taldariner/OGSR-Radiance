@@ -1,4 +1,5 @@
--- GPU grass (r__grass_gpu 1): details_blend.normal with the VS that reads the blade pool (deffer_grass_gpu.vs)
+-- GPU grass (r__grass_gpu 1): details_blend.normal with the VS that reads the blade pool (deffer_grass_gpu.vs), its PS the same: the look of
+-- the grass, and of the shader mods that replace it
 local function resources(shader, t_base)
     shader:dx10cullmode (1)
 
@@ -18,7 +19,7 @@ end
 
 -- The G-buffer of the view
 function normal (shader, t_base, t_second, t_detail)
-    shader:begin("deffer_grass_gpu","deffer_grass_gpu")
+    shader:begin("deffer_grass_gpu","deffer_grass")
     : fog (false)
     shader:dx10stencil (true, cmp_func.always,
                             255 , 127,
