@@ -11,7 +11,7 @@
 // distance (pages of 64 blades), more are appended when the camera comes closer, the far ones freed.
 //
 // The sun shadows have their own lists: the blades in the last cascade with grass (ssfx_grass_shadows.x) of the frame before, seen or
-// not, by the same curve with the near distance of the first cascade, to 0 towards the edge of the last (ShadowFade).
+// not, by the curve of the view, to 0 towards the edges of the cascade (ShadowFade).
 
 #include "detailformat.h"
 
@@ -161,11 +161,10 @@ private:
     Fvector4 m_planes[6]{};
     u32 m_planes_n{};
     Fvector m_eye{};
-    float m_shadow_near{}; // the near distance of the shadows: the first cascade, at most m_near
-    float m_shadow_per_m{}; // the camera distance in the units of the edge distance of the cascade (ShadowFade)
-
-    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; false: no grass in them
+    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; the camera distance in
+    // the units of the edge distance (ShadowFade); false: no grass in them
     Fvector4 m_shadow_box[2]{};
+    float m_shadow_per_m{};
     bool m_shadows{};
 
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
