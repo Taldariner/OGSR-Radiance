@@ -6,6 +6,8 @@
 #include "DetailManager.h"
 #include "DetailManager_GPU.h"
 
+#include "../../xr_3da/gamemtllib.h"
+
 //--------------------------------------------------- Decompression
 constexpr int magic4x4[4][4] = {{0, 14, 3, 13}, {11, 5, 8, 6}, {12, 2, 15, 1}, {7, 9, 4, 10}};
 
@@ -203,6 +205,11 @@ void CDetailManager::Load()
     IReader* m_slots = dtFS->open_chunk(2);
     dtSlots = (DetailSlot*)m_slots->pointer();
     m_slots->close();
+
+    // The ground of the grass: not passable, not a tree (the collision of a trunk near the roots would hold the grass above the ground)
+    m_ground_mtl.clear();
+    for (auto it = GMLib.FirstMaterial(); it != GMLib.LastMaterial(); ++it)
+        m_ground_mtl.push_back(!(*it)->Flags.test(SGameMtl::flPassable) && !strstr((*it)->m_Name.c_str(), "tree"));
 
     // Initialize 'vis' and 'cache'
     m_visibles.resize(objects.size());

@@ -5,8 +5,6 @@
 #include "dxRenderDeviceRender.h"
 #include "r_sun_cascades.h"
 
-#include "../../xr_3da/gamemtllib.h"
-
 #include <bit>
 
 extern float ps_current_detail_density;
@@ -690,7 +688,7 @@ bool DetailGPU::BuildGround(const u32 cluster_id)
     }
 
     // The ground: one query of the cluster box, each triangle to the slots its bounds reach (cache_Decompress queries each slot box;
-    // a few more triangles change nothing, the ray test is exact). Only the non-passable ones a ray down can hit.
+    // a few more triangles change nothing, the ray test is exact). Only the ones of the ground (m_ground_mtl) a ray down can hit.
     for (auto& list : m_slot_tris)
         list.clear();
 
@@ -706,7 +704,7 @@ bool DetailGPU::BuildGround(const u32 cluster_id)
     for (u32 i = 0, n = m_xrc.r_count(); i < n; ++i)
     {
         const CDB::TRI& T = tris[m_xrc.r_begin()[i].id];
-        if (GMLib.GetMaterialByIdx(T.material)->Flags.test(SGameMtl::flPassable))
+        if (!m_dm.m_ground_mtl[T.material])
             continue;
 
         const TriIn tri{{verts[T.verts[0]], verts[T.verts[1]], verts[T.verts[2]]}};
