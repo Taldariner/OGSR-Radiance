@@ -90,6 +90,7 @@ private:
         Fbox box;
         u64 types{}; // detail models of its slots; 0: no grass
         u32 resident{u32(-1)}; // in m_residents
+        u32 share_first{}; // in m_shares
     };
 
     struct Block // block_side x block_side clusters
@@ -139,6 +140,7 @@ private:
     // Level grid of clusters, of blocks
     u32 m_cx{}, m_cz{};
     xr_vector<Cluster> m_clusters;
+    xr_vector<float> m_shares; // the part of the cells of a cluster with a blade of each of its types
     u32 m_bx{}, m_bz{};
     xr_vector<Block> m_blocks;
 
@@ -233,6 +235,7 @@ private:
     float m_card_d2[max_types]{}; // squared distance (Calc)
     u64 m_upright{}; // the models a card stands for (CreateCards), a bit each
 
+    float FillGain() const { return 1.f + 4.f * m_gen_fill; } // grass_gpu.h gg_fill
     void FillHoles();
     bool CreateCards();
     void LoadClusters();

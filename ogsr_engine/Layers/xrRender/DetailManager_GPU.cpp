@@ -145,6 +145,35 @@ bool slot_empty(const DetailSlot& S)
     return S.id0 == DetailSlot::ID_Empty && S.id1 == DetailSlot::ID_Empty && S.id2 == DetailSlot::ID_Empty && S.id3 == DetailSlot::ID_Empty;
 }
 
+// The chance of each model of a slot to be the one of a cell, as grass_gpu_gen.cs picks it: one threshold for all, one of the models above it
+// evenly. The mean of 2 x 2 points (Gauss), within 2% of the integral over the slot
+void slot_chances(const DetailSlot& S, const float (&gain)[dm_obj_in_slot], float (&chance)[dm_obj_in_slot])
+{
+    constexpr float points[]{0.2113249f, 0.7886751f};
+    for (const float z : points)
+    {
+        for (const float x : points)
+        {
+            std::pair<float, u32> d[dm_obj_in_slot]; // density, model
+            for (u32 i = 0; i < dm_obj_in_slot; ++i)
+            {
+                const DetailPalette& p = S.palette[i];
+                const float a = float(p.a0) + (float(p.a1) - float(p.a0)) * x, b = float(p.a2) + (float(p.a3) - float(p.a2)) * x;
+                d[i] = {std::min((a + (b - a) * z) / 15.f * gain[i], 1.f), i};
+            }
+            std::sort(std::begin(d), std::end(d));
+            // Between two densities the threshold is below the models from i on
+            float sum{}, below{};
+            for (u32 i = 0; i < dm_obj_in_slot; ++i)
+            {
+                sum += (d[i].first - below) / float(dm_obj_in_slot - i);
+                below = d[i].first;
+                chance[d[i].second] += sum * 0.25f;
+            }
+        }
+    }
+}
+
 // A slot of grass next to an empty one: 4 sides first, then the corners
 constexpr int hole_dx[8]{1, -1, 0, 0, 1, -1, 1, -1}, hole_dz[8]{0, 0, 1, -1, 1, 1, -1, -1};
 constexpr u32 hole_min_neighbours = 5; // of 8 with grass: a hole in a field, not the edge of a road or of a building
@@ -425,6 +454,7 @@ void DetailGPU::LoadClusters()
     m_bx = (m_cx + block_side - 1) / block_side;
     m_bz = (m_cz + block_side - 1) / block_side;
     m_blocks.assign(m_bx * m_bz, {});
+    m_shares.clear();
     for (Block& B : m_blocks)
         B.vis.clear();
 
@@ -434,6 +464,7 @@ void DetailGPU::LoadClusters()
         {
             Cluster& C = m_clusters[cz * m_cx + cx];
             C.box.invalidate();
+            float shares[max_types]{};
 
             for (u32 z = 0; z < cluster_side; ++z)
             {
@@ -447,12 +478,19 @@ void DetailGPU::LoadClusters()
                     if (slot_empty(S))
                         continue;
 
+                    float gain[dm_obj_in_slot]{}, chance[dm_obj_in_slot]{};
                     for (u32 i = 0; i < dm_obj_in_slot; ++i)
                     {
                         const u32 id = S.r_id(i);
                         if (id != DetailSlot::ID_Empty && id < m_dm.objects.size())
+                        {
                             C.types |= u64(1) << id;
+                            gain[i] = m_dm.objects[id].m_Flags.is(DO_NO_WAVING) ? 1.f : FillGain();
+                        }
                     }
+                    slot_chances(S, gain, chance);
+                    for (u32 i = 0; i < dm_obj_in_slot; ++i)
+                        shares[S.r_id(i)] += chance[i] / float(cluster_side * cluster_side);
 
                     const float sx = float(int(db_x) - H.offs_x) * DETAIL_SLOT_SIZE, sz = float(int(db_z) - H.offs_z) * DETAIL_SLOT_SIZE;
                     C.box.modify(Fvector{sx, S.r_ybase(), sz});
@@ -464,9 +502,12 @@ void DetailGPU::LoadClusters()
             {
                 // Blades stand up from the ground: up to the tallest model above the slot top
                 float top{};
+                C.share_first = m_shares.size();
                 for (u64 m = C.types; m; m &= m - 1)
                 {
-                    const CDetail& object = m_dm.objects[std::countr_zero(m)];
+                    const u32 t = std::countr_zero(m);
+                    m_shares.push_back(shares[t]);
+                    const CDetail& object = m_dm.objects[t];
                     top = std::max(top, object.bv_bb.max.y * object.m_fMaxScale * 2.f);
                 }
                 C.box.max.y += top;
@@ -832,7 +873,6 @@ void DetailGPU::Calc()
     ZoneScoped;
 
     m_vis_pages.clear();
-    std::fill_n(m_type_count, m_lists, 0);
 
     // The last jobs not dispatched (Render skipped the frame): kept, their pages already count as generated
     const bool can_generate = m_jobs_done;
@@ -1013,6 +1053,7 @@ void DetailGPU::Calc()
 
     // The pages to cull, the list sizes per detail model
     const u32 types = u32(m_dm.objects.size());
+    float blades[max_lists]{}; // expected
     for (const Visible& v : m_visible)
     {
         const Cluster& C = m_clusters[v.cluster];
@@ -1022,7 +1063,7 @@ void DetailGPU::Calc()
         // The pages of each list
         const Resident& r = m_residents[C.resident];
         const u32 view_pages = std::min(r.pages_n, v.view), shadow_pages = std::min(r.pages_n, v.shadow);
-        const u32 pages = std::max(view_pages, shadow_pages), blades = view_pages * page_blades;
+        const u32 pages = std::max(view_pages, shadow_pages);
         for (u32 p = 0; p < pages; ++p)
         {
             m_vis_pages.push_back(r.pages[p]);
@@ -1031,20 +1072,24 @@ void DetailGPU::Calc()
 
         // The nearest point of the cluster and its farthest against the card distance
         const float d2_far = distance_to_far_sqr(m_eye, C.box);
+        const float* share = &m_shares[C.share_first];
         for (u64 m = C.types; m; m &= m - 1)
         {
             const u32 t = std::countr_zero(m);
+            const float n = *share++ * float(page_blades);
             if (_sqr(v.d) <= m_card_d2[t])
-                m_type_count[t] += blades;
+                blades[t] += n * float(view_pages);
             if (d2_far > m_card_d2[t])
-                m_type_count[card_lists * types + t] += blades;
-            m_type_count[shadow_lists * types + t] += shadow_pages * page_blades;
+                blades[card_lists * types + t] += n * float(view_pages);
+            blades[shadow_lists * types + t] += n * float(shadow_pages);
         }
     }
 
+    // Room for the chance: 5 standard deviations of a count of random blades, the 2% of slot_chances, some for the lists of a few
     u32 base{};
     for (u32 l = 0; l < m_lists; ++l)
     {
+        m_type_count[l] = blades[l] > 0.f ? u32(blades[l] * 1.02f + 5.f * _sqrt(blades[l])) + 16 : 0;
         m_type_base[l] = base;
         base += m_type_count[l];
     }
@@ -1108,7 +1153,7 @@ void DetailGPU::Prepare(CBackend& cmd_list)
                 pages[p] = float(job.pages[p]);
 
             cmd_list.set_c("gg_gen_origin", ox, oz, float(cx), float(cz));
-            cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, 1.f + 4.f * m_gen_fill);
+            cmd_list.set_c("gg_gen_job", float(job.slot_first), float(job.rank_first), m_gen_slope, FillGain());
             cmd_list.set_ConstantDirect(c_pages, pages, job.pages_n * sizeof(float));
             // Dispatch unbinds them
             cmd_list.set_CS_SRV(0, m_slots_in_srv);
