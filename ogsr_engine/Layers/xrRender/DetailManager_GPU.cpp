@@ -23,6 +23,7 @@ constexpr D3DVERTEXELEMENT9 decl_gpu[]{
 constexpr u32 vertex_size = sizeof(DetailVertData); // the card vertex too
 constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
+constexpr u32 pool_reserve = 4 * DetailGPU::cluster_pages; // free pages; with fewer the clusters keep only what they need
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
 // Fraction of the half size of the cascade over which the density of the sun shadows goes to 0: as the engine fades the last cascade
 // (accum_sun_cascade2.ps, smoothstep over a tenth of its map on each side)
@@ -534,7 +535,7 @@ void DetailGPU::FitPool(const float R)
                         continue;
                     const float d = distance_to_box(m_eye, C.box);
                     if (d < R)
-                        m_fit_d.push_back(std::max(d - gen_ahead, 0.f));
+                        m_fit_d.push_back(m_shadows && ShadowFade(C.box) > 0.f ? 0.f : std::max(d - gen_ahead, 0.f)); // the sun shadows: all the ranks
                 }
             }
         }
@@ -570,7 +571,7 @@ void DetailGPU::FitPool(const float R)
     }
 
     // The pool sized for the radius now, not when the camera runs into the grass: a buffer of tens of MB made then is a hitch
-    const u32 want = u32(std::min<u64>(m_pool_limit, need + need / 8));
+    const u32 want = u32(std::min<u64>(m_pool_limit, need + need / 8 + pool_reserve));
     if (want > m_pool_pages && !m_pool_old)
     {
         ZoneScopedN("DetailGPU::GrowPool");
@@ -647,7 +648,7 @@ void DetailGPU::FreeAll()
 void DetailGPU::TrimResidents(const float R)
 {
     // The pool nearly full: no slack, the pages go to the clusters short of them
-    const bool pressed = m_free_pages.size() < cluster_pages * 4;
+    const bool pressed = m_free_pages.size() < pool_reserve;
     // A round once the needs changed (the camera moved by a quarter of a cluster, the density), at once when pressed;
     // a part of the residents per frame: all of them in 8 frames, 4 when pressed
     if (m_trim_cursor >= m_residents.size())
@@ -1047,19 +1048,17 @@ void DetailGPU::Calc()
         m_type_base[l] = base;
         base += m_type_count[l];
     }
-    m_list_size = base;
 
     bool buffers_ok;
     {
         ZoneScopedN("DetailGPU::Calc buffers");
-        buffers_ok = EnsureList(m_list_size) && EnsurePages(m_vis_pages.size() / 2);
+        buffers_ok = EnsureList(base) && EnsurePages(m_vis_pages.size() / 2);
     }
     if (!buffers_ok)
     {
         // Out of video memory: nothing this frame
         m_vis_pages.clear();
         std::fill_n(m_type_count, m_lists, 0);
-        m_list_size = 0;
     }
 }
 
@@ -1171,7 +1170,8 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
         context->Unmap(m_pages, 0);
     }
 
-    Fvector4 types[max_types]{}, lists[max_lists]{}, cabin[4]{};
+    Fvector4 types[max_types]{}, cabin[4]{};
+    u32 lists[max_lists][4]{};
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];
@@ -1179,7 +1179,10 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
                      object.m_fMaxScale * 0.9f * ps_current_detail_scale);
     }
     for (u32 l = 0; l < m_lists; ++l)
-        lists[l].set(float(m_type_base[l]), float(m_type_count[l]), 0.f, 0.f);
+    {
+        lists[l][0] = m_type_base[l];
+        lists[l][1] = m_type_count[l];
+    }
     if (vehicle_cabin.active)
     {
         const Fmatrix& M = vehicle_cabin.world_to_box;
@@ -1207,12 +1210,12 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_cull_misc", float(m_planes_n), 1.f / shrink_width, 1.f / std::max(m_near, 1.f), 0.f);
     const Fmatrix& P = Device.mProject;
     cmd_list.set_c("gg_vp", Device.mFullTransform);
-    cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), 0.f, 0.f);
+    cmd_list.set_c("gg_occ", float(width) / tile_size, float(height) / tile_size, float(tiles_w - 1), float(tiles_h - 1));
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
     cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_near_fraction / (1.f - shrink_width), 0.f, 0.f);
     cmd_list.set_ConstantDirect(c_shadow_box, m_shadow_box, sizeof m_shadow_box);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
-    cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
+    cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof lists[0]);
     cmd_list.set_ConstantDirect(c_cards, m_card_d2, sizeof m_card_d2);
     cmd_list.set_ConstantDirect(c_cabin, cabin, sizeof cabin);
     cmd_list.set_CS_SRV(0, m_pool_srv);

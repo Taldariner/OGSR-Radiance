@@ -156,7 +156,6 @@ private:
     u32 m_lists{}; // list_groups * the detail models
     u32 m_type_count[max_lists]{}; // list capacity
     u32 m_type_base[max_lists]{};
-    u32 m_list_size{};
 
     // Culling constants of the frame (Calc)
     Fvector4 m_planes[6]{};
@@ -173,7 +172,7 @@ private:
     float m_radius{}, m_fade_inv{};
     float m_near{};
     float m_near_target{};
-    xr_vector<float> m_fit_d; // FitPool: the distance of every cluster in the radius, gen_ahead closer (gathered over fit_frames)
+    xr_vector<float> m_fit_d; // FitPool: the distance of every cluster in the radius, gen_ahead closer, 0 in the sun shadows (gathered over fit_frames)
     u32 m_fit_phase{};
     u32 m_trim_cursor{}; // TrimResidents: the next resident, a part of them per frame
     Fvector m_trim_eye{}; // the camera and the density of the round (the needs of the clusters)

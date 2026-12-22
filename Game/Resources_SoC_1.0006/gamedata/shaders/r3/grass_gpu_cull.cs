@@ -19,12 +19,12 @@ cbuffer grass_gpu_cull
     float4 gg_thin; // rank fraction drawn near, it times the near distance^2 (DetailGPU::Threshold), radius, 1 / fade width at the radius
     float4 gg_cull_misc; // plane count, 1 / shrink width (fraction of the threshold), 1 / the near distance, -
     float4x4 gg_vp; // the view-projection of the frame
-    float4 gg_occ; // tiles in x, in y, -, -
+    float4 gg_occ; // the screen in tiles (the last ones may be partial), the last tile in x, in y
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // 1 / the fade width of the sun shadows, their threshold: no blade shrinks before the fades, -, -
     float4 gg_shadow_box[2]; // x, y of the last cascade with grass over the fade width: dot(.xyz, p) + .w
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius (with the sway), scale at random 0, at random 1 (with r__detail_scale)
-    float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity
+    int4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity, -, -
     float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
     float4 gg_cabin[4]; // the car the actor drives (VEHICLE_CABIN): world to box, 3 rows; half sizes, w > 0: active
 }
@@ -47,10 +47,10 @@ uint gg_size(const float T, const float r)
 // A blade into a list within its capacity: hemi and yaw packed, its scale times its size
 void gg_put(const uint list, const uint slot, const float3 pos, const uint hemi_yaw, const uint normal, const float scale, const uint size)
 {
-    const float2 l = gg_lists[list].xy;
-    if (slot < (uint)l.y)
+    const uint2 l = gg_lists[list].xy;
+    if (slot < l.y)
     {
-        const uint at = ((uint)l.x + slot) * GG_INSTANCE;
+        const uint at = (l.x + slot) * GG_INSTANCE;
         gg_list.Store3(at, asuint(pos));
         gg_list.Store2(at + 12, uint2(hemi_yaw | ((uint)round(scale * float(size) * (16383.0 / 1023.0)) << 18), normal));
     }
@@ -121,7 +121,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         {
             const float2 t = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * gg_occ.xy;
             const float2 e = radius * gg_occ_depth.xy / z;
-            const int2 lo = max(int2(t - e), 0), hi = min(int2(t + e), int2(gg_occ.xy) - 1);
+            const int2 lo = max(int2(t - e), 0), hi = min(int2(t + e), int2(gg_occ.zw));
             if (all(hi - lo < 4))
             {
                 float far = 0;
