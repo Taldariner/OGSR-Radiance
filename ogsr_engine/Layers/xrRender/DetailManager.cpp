@@ -492,13 +492,13 @@ void CDetailManager::WaitCalculation()
 
 void CDetailManager::PrepareGPU(CBackend& cmd_list)
 {
-    if (!dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
+    if (!ps_r__grass_gpu || !dtFS || !psDeviceFlags.is(rsDetails) || CRender::ShouldSkipRender())
         return;
 
     WaitCalculation();
 
     // Made the first time it is on (nothing of it while the CPU grass is used); failed: kept, not ok, the CPU grass
-    if (ps_r__grass_gpu && !m_gpu)
+    if (!m_gpu)
         m_gpu = xr_new<DetailGPU>(*this);
     if (m_gpu_active)
         m_gpu->Prepare(cmd_list);

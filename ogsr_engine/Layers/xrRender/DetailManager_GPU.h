@@ -78,7 +78,7 @@ public:
     // false: no GPU path (shaders missing, a resource failed); the reason is in the log
     bool ok() const { return m_ok; }
 
-    void Calc(); // MT_CALC, worker thread: clusters, generation jobs, list sizes
+    void Calc(); // MT_CALC, worker thread, once the camera of the frame is known (CRender::OnCameraUpdated): clusters, generation jobs, list sizes
     void Prepare(CBackend& cmd_list); // immediate context, before the scene: the generation
     void Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, u32 width, u32 height); // then after the opaque geometry, its depth bound
     void Render(CBackend& cmd_list, bool shadows, light* L);
@@ -125,8 +125,7 @@ private:
     {
         float d;
         u32 cluster;
-        u32 lists; // page_view, page_shadow
-        u32 need; // pages (PagesNeeded)
+        u32 view; // pages (PagesNeeded), 0 out of the view
         u32 shadow; // pages (ShadowPages)
     };
 

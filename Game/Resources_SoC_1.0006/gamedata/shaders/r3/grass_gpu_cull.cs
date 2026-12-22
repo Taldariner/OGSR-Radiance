@@ -23,7 +23,7 @@ cbuffer grass_gpu_cull
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
     float4 gg_shadow; // 1 / the fade width of the sun shadows, the near fraction, -, -
     float4 gg_shadow_box[2]; // x, y of the last cascade with grass over the fade width: dot(.xyz, p) + .w
-    float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
+    float4 gg_types[64]; // per detail model: bounding sphere centre height, radius (with the sway), scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity
     float4 gg_cards[16]; // per detail model the squared distance of its cards (smaller than DetailGPU::card_pixels on the screen), 4 per entry
     float4 gg_cabin[4]; // the car the actor drives (VEHICLE_CABIN): world to box, 3 rows; half sizes, w > 0: active
@@ -55,9 +55,6 @@ void gg_put(const uint list, const uint slot, const float3 pos, const uint hemi_
         gg_list.Store2(at + 12, uint2(hemi_yaw | ((uint)round(scale * float(size) * (16383.0 / 1023.0)) << 18), normal));
     }
 }
-
-// The bounding sphere grows by this for the sway of the wind and the benders, so blades at the screen edges do not flicker
-#define GG_SWAY_MARGIN 1.5
 
 // Blades per list in the group, then one atomic per list to the instance count instead of one per blade
 groupshared uint gs_count[GG_LIST_GROUPS * 64];
@@ -92,39 +89,38 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
             size_shadow = gg_size(gg_shadow.y * fade * saturate(gg_shadow.x - edge), r);
         }
     }
-    bool drawn = size_q > 0; // a blade shrunk to nothing is not drawn
 
-    if (drawn && gg_cabin[3].w > 0)
+    if (gg_cabin[3].w > 0)
     {
         const float4 P = float4(b.pos, 1);
         const float3 L = float3(dot(gg_cabin[0], P), dot(gg_cabin[1], P), dot(gg_cabin[2], P));
-        drawn = any(abs(L) > gg_cabin[3].xyz);
+        if (all(abs(L) <= gg_cabin[3].xyz))
+            size_q = size_shadow = 0;
     }
 
     // The random scale of the blade
     const float4 tp = gg_types[type];
     const float scale_rnd = lerp(tp.z, tp.w, gg_blade_scale(b));
 
-    bool view = drawn && (page.y & GG_PAGE_VIEW);
+    bool view = size_q > 0 && (page.y & GG_PAGE_VIEW); // a blade shrunk to nothing is not drawn
     if (view)
     {
         const float scale = scale_rnd * (float(size_q) * (1.0 / 1023.0));
         const float3 c = b.pos + float3(0, tp.x * scale, 0);
-        const float radius = tp.y * scale * GG_SWAY_MARGIN;
+        const float radius = tp.y * scale * clamp(d * gg_cull_misc.z, 1.0, GG_WIDEN); // as wide as the VS draws it
 
         const uint planes = (uint)gg_cull_misc.x;
         for (uint i = 0; i < planes; ++i)
             view = view && dot(gg_planes[i].xyz, c) + gg_planes[i].w <= radius;
 
-        // Hidden: the nearest point of the blade, as wide as the VS draws it, behind the farthest depth of every tile it covers (a blade over
-        // more than 4 x 4 tiles is near: not tested)
-        const float r_drawn = radius * clamp(d * gg_cull_misc.z, 1.0, GG_WIDEN);
+        // Hidden: the nearest point of the blade behind the farthest depth of every tile it covers (a blade over more than 4 x 4 tiles is
+        // near: not tested)
         const float4 clip = mul(gg_vp, float4(c, 1));
-        const float z = clip.w - r_drawn;
+        const float z = clip.w - radius;
         if (view && z > 0)
         {
             const float2 t = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * gg_occ.xy;
-            const float2 e = r_drawn * gg_occ_depth.xy / z;
+            const float2 e = radius * gg_occ_depth.xy / z;
             const int2 lo = max(int2(t - e), 0), hi = min(int2(t + e), int2(gg_occ.xy) - 1);
             if (all(hi - lo < 4))
             {
@@ -137,7 +133,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         }
     }
 
-    const bool shadow = drawn && size_shadow > 0;
+    const bool shadow = size_shadow > 0;
 
     const uint view_list = (d2 > gg_cards[type >> 2][type & 3] ? types : 0) + type;
     const uint shadow_list = 2 * types + type;

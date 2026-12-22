@@ -31,6 +31,7 @@ constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many fr
 constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
 constexpr float ground_budget = 0.006f; // s per background task of the ground (the CDB queries)
+constexpr float sway_margin = 1.5f; // the bounding sphere of a blade grown for the wind and the benders: no flicker at the screen edges
 
 ID3D11Buffer* create_buffer(const u32 size, const u32 bind, const D3D11_USAGE usage, const u32 misc, const u32 stride, LPCSTR name, const void* data = nullptr)
 {
@@ -126,6 +127,13 @@ float distance_to_far_sqr(const Fvector& P, const Fbox& B)
 {
     const float dx = std::max(P.x - B.min.x, B.max.x - P.x), dy = std::max(P.y - B.min.y, B.max.y - P.y), dz = std::max(P.z - B.min.z, B.max.z - P.z);
     return dx * dx + dy * dy + dz * dz;
+}
+
+// The reach of a blade of the largest scale from its axis
+float blade_radius(const CDetail& object)
+{
+    const Fsphere& S = object.bv_sphere;
+    return (S.R + _sqrt(_sqr(S.P.x) + _sqr(S.P.z))) * sway_margin;
 }
 
 // Pages of a cluster for a fraction of its ranks
@@ -298,7 +306,6 @@ bool DetailGPU::CreateCards()
     m_card_ib = create_buffer(sizeof indices, D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_IMMUTABLE, 0, 0, "grass card indices", indices);
     if (!m_card_vb || !m_card_ib)
         return false;
-
 
     m_decl = DEV->_CreateDecl(decl_gpu);
     for (const u32 e : {2u, 3u})
@@ -585,8 +592,7 @@ void DetailGPU::SunCascades(const sun::cascade* cascades)
     if (!m_shadows)
         return;
 
-    const u32 last = ps_ssfx_grass_shadows.x < 0.f ? R__NUM_SUN_CASCADES - 1 : std::min(u32(ps_ssfx_grass_shadows.x), R__NUM_SUN_CASCADES - 1);
-    const Fmatrix& M = cascades[last].cull_xform;
+    const Fmatrix& M = cascades[u32(ps_ssfx_grass_shadows.x)].cull_xform;
     constexpr float k = 1.f / shadow_fade;
     m_shadow_box[0].set(M._11 * k, M._21 * k, M._31 * k, M._41 * k);
     m_shadow_box[1].set(M._12 * k, M._22 * k, M._32 * k, M._42 * k);
@@ -830,10 +836,10 @@ void DetailGPU::Calc()
         m_gen_tris.clear();
     }
 
-    m_eye = Device.vCameraPositionSaved;
+    m_eye = Device.vCameraPosition;
 
     CFrustum view;
-    view.CreateFromMatrix(Device.mFullTransformSaved, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
+    view.CreateFromMatrix(Device.mFullTransform, FRUSTUM_P_LRTB + FRUSTUM_P_FAR);
     m_planes_n = std::min(u32(view.p_count), u32(std::size(m_planes)));
     for (u32 i = 0; i < m_planes_n; ++i)
         m_planes[i].set(view.planes[i].n.x, view.planes[i].n.y, view.planes[i].n.z, view.planes[i].d);
@@ -845,13 +851,18 @@ void DetailGPU::Calc()
     m_fade_inv = 1.f / (radius_fade * R);
 
     // The card distance of a model: its typical blade card_pixels tall on the screen; the flat ones (CreateCards) have no cards
-    const float pixels_per_m = Device.mProjectSaved._22 * 0.5f * float(Device.dwHeight) / card_pixels;
+    const float pixels_per_m = Device.mProject._22 * 0.5f * float(Device.dwHeight) / card_pixels;
+    float reach{};
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];
         const float scale = (object.m_fMinScale * 0.5f + object.m_fMaxScale * 0.9f) * 0.5f * ps_current_detail_scale;
         m_card_d2[t] = (m_upright >> t) & 1 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
+        reach = std::max(reach, blade_radius(object) * object.m_fMaxScale * 0.9f * ps_current_detail_scale);
     }
+    // The clusters in the view: a blade reaches past the edge of its cluster
+    for (int i = 0; i < view.p_count; ++i)
+        view.planes[i].d -= reach;
 
     FitPool(R);
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping; the first fit at once
@@ -911,14 +922,10 @@ void DetailGPU::Calc()
                         if (std::max(need, shadow) > (C.resident == u32(-1) ? 0 : m_residents[C.resident].pages_n))
                             m_wanted.emplace_back(d, id);
 
-                        u32 lists{};
-                        if (u32 mask = block_mask; in_view && view.testAABB(&C.box.min.x, mask) != fcvNone)
-                            lists |= page_view;
-                        if (shadow)
-                            lists |= page_shadow;
-
-                        if (lists)
-                            m_visible.push_back({d, id, lists, need, shadow});
+                        u32 mask = block_mask;
+                        const u32 seen = in_view && view.testAABB(&C.box.min.x, mask) != fcvNone ? need : 0;
+                        if (seen || shadow)
+                            m_visible.push_back({d, id, seen, shadow});
                     }
                 }
             }
@@ -1002,7 +1009,7 @@ void DetailGPU::Calc()
 
         // The pages of each list
         const Resident& r = m_residents[C.resident];
-        const u32 view_pages = v.lists & page_view ? std::min(r.pages_n, v.need) : 0, shadow_pages = std::min(r.pages_n, v.shadow);
+        const u32 view_pages = std::min(r.pages_n, v.view), shadow_pages = std::min(r.pages_n, v.shadow);
         const u32 pages = std::max(view_pages, shadow_pages), blades = view_pages * page_blades;
         for (u32 p = 0; p < pages; ++p)
         {
@@ -1011,17 +1018,14 @@ void DetailGPU::Calc()
         }
 
         // The nearest point of the cluster and its farthest against the card distance
-        const float d2_far = v.lists & page_view ? distance_to_far_sqr(m_eye, C.box) : 0.f;
+        const float d2_far = distance_to_far_sqr(m_eye, C.box);
         for (u64 m = C.types; m; m &= m - 1)
         {
             const u32 t = std::countr_zero(m);
-            if (v.lists & page_view)
-            {
-                if (_sqr(v.d) <= m_card_d2[t])
-                    m_type_count[t] += blades;
-                if (d2_far > m_card_d2[t])
-                    m_type_count[card_lists * types + t] += blades;
-            }
+            if (_sqr(v.d) <= m_card_d2[t])
+                m_type_count[t] += blades;
+            if (d2_far > m_card_d2[t])
+                m_type_count[card_lists * types + t] += blades;
             m_type_count[shadow_lists * types + t] += shadow_pages * page_blades;
         }
     }
@@ -1160,8 +1164,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];
-        const float off_axis = _sqrt(_sqr(object.bv_sphere.P.x) + _sqr(object.bv_sphere.P.z));
-        types[t].set(object.bv_sphere.P.y, object.bv_sphere.R + off_axis, object.m_fMinScale * 0.5f * ps_current_detail_scale,
+        types[t].set(object.bv_sphere.P.y, blade_radius(object), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                      object.m_fMaxScale * 0.9f * ps_current_detail_scale);
     }
     for (u32 l = 0; l < m_lists; ++l)
