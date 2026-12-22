@@ -839,7 +839,8 @@ void DetailGPU::Calc()
         m_planes[i].set(view.planes[i].n.x, view.planes[i].n.y, view.planes[i].n.z, view.planes[i].d);
 
     const float R = float(ps_r__detail_radius);
-    m_near_fraction = std::min(1.f, 1.f / (256.f * _sqr(ps_current_detail_density)));
+    // The positions of CDetailManager::cache_Decompress: (size + 1)^2 per slot, its edges shared with the neighbours
+    m_near_fraction = std::min(1.f, _sqr(float(iCeil(DETAIL_SLOT_SIZE / ps_current_detail_density) + 1)) * _sqr(cluster_side) / float(cluster_ranks));
     m_radius = R;
     m_fade_inv = 1.f / (radius_fade * R);
 

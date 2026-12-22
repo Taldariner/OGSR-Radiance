@@ -67,19 +67,21 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
     const gg_slot_in s = gg_slots[(uint)gg_gen_job.x + sl.y * 4 + sl.x];
     const float2 f = saturate(local * 0.5 - float2(sl)); // in the slot, the palette corners a0 (min x, min z), a1 (+x), a2 (+z), a3
 
-    // Detail model: each of the slot's 4 by its density here, then one of the chosen evenly (reservoir sampling)
+    // Detail model: each of the slot's 4 whose density here is above one threshold (as the one dither value of a position of
+    // CDetailManager::cache_Decompress), then one of them evenly (reservoir sampling)
     const uint ids[4] = {(s.raw.x >> 20) & 63, (s.raw.x >> 26) & 63, s.raw.y & 63, (s.raw.y >> 6) & 63};
     const uint pal[4] = {s.raw.z & 0xFFFF, s.raw.z >> 16, s.raw.w & 0xFFFF, s.raw.w >> 16};
 
     uint type = GG_TYPE_NONE;
     float chosen = 0;
+    const float r_density = gg_rand(seed);
 
     [unroll]
     for (uint i = 0; i < 4; ++i)
     {
         const float4 a = float4(pal[i] & 15, (pal[i] >> 4) & 15, (pal[i] >> 8) & 15, (pal[i] >> 12) & 15) * (1.0 / 15.0);
         const float density = gg_fill(lerp(lerp(a.x, a.y, f.x), lerp(a.z, a.w, f.x), f.y), gg_gen_job.w, gg_still, ids[i]);
-        const float r_density = gg_rand(seed), r_pick = gg_rand(seed);
+        const float r_pick = gg_rand(seed);
         if (ids[i] != GG_TYPE_NONE && r_density < density)
         {
             chosen += 1.0;

@@ -170,7 +170,7 @@ private:
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
     // distance, each wider as d / near; to 0 at the radius. The near distance is the farthest that fits the radius into the pool (FitPool),
     // eased; 0 until the first fit
-    float m_near_fraction{}; // the ranks drawn near: a blade per r__detail_density^2 m2, 256 cells per m2
+    float m_near_fraction{}; // the ranks drawn near: the positions of a slot of cache_Decompress
     float m_radius{}, m_fade_inv{};
     float m_near{};
     float m_near_target{};
