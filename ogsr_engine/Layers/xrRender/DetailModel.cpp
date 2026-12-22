@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "dxRenderDeviceRender.h"
 #include "detailmodel.h"
 #include <Utilities\FlexibleVertexFormat.h>
 
@@ -11,6 +12,13 @@ constexpr D3DVERTEXELEMENT9 dwDecl[]{
     {1, 32, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 2},
     {1, 48, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 3},
     {1, 64, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 4},
+    D3DDECL_END()
+};
+
+// GPU grass: the instance comes from the blade pool (deffer_grass_gpu.vs)
+constexpr D3DVERTEXELEMENT9 dwDeclGPU[]{
+    {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+    {0, 12, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL, 0},
     D3DDECL_END()
 };
 
@@ -29,7 +37,9 @@ void CDetail::Unload()
         indices = nullptr;
     }
     shader.destroy();
+    shader_gpu.destroy();
     DetailGeom.destroy();
+    GeomGPU.destroy();
     _RELEASE(DetailVb);
     _RELEASE(DetailIb);
 }
@@ -125,6 +135,7 @@ void CDetail::LoadGeom()
     DXUT_SetDebugName(DetailIb, "CDetail IB");
 
     DetailGeom.create(dwDecl, DetailVb, DetailIb);
+    GeomGPU.create(dwDeclGPU, DetailVb, DetailIb);
 
     constexpr size_t last_it = FVF::GetDeclLength(dwDecl) - 1;
     for (size_t it{2}; it <= last_it; ++it)
@@ -142,6 +153,10 @@ void CDetail::Load(IReader* S, LPCSTR texture)
     S->r_stringZ(fnS, sizeof(fnS));
     S->r_stringZ(fnT, sizeof(fnT));
     shader.create(fnS, texture && texture[0] ? texture : fnT);
+    string_path gpu_shader;
+    strconcat(sizeof(gpu_shader), gpu_shader, RImplementation.getShaderPath(), "details_gpu.s");
+    if (FS.exist(fsgame::game_shaders, gpu_shader))
+        shader_gpu.create("details_gpu", texture && texture[0] ? texture : fnT);
 
     // Params
     m_Flags.assign(S->r_u32());

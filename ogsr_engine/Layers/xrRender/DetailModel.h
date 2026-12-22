@@ -8,6 +8,9 @@ class ECORE_API CDetail : public IRender_DetailModel
 
 public:
     ref_geom DetailGeom;
+    // GPU grass (DetailManager_GPU.h): details_gpu with the model's texture, the vertices without the instance streams
+    ref_shader shader_gpu;
+    ref_geom GeomGPU;
     ID3DVertexBuffer* DetailVb{};
     ID3DIndexBuffer* DetailIb{};
 
