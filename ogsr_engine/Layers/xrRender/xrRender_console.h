@@ -179,7 +179,6 @@ extern ECORE_API float ps_r__opt_dist;
 extern int ps_r__detail_radius;
 extern int ps_r__grass_gpu;
 extern float ps_r__grass_gpu_fill;
-extern float ps_r__grass_shadow_fade; // TEMP
 extern float ps_r__grass_shadow_near; // TEMP
 
 extern ECORE_API int opt_static_geom;

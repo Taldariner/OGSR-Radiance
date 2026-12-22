@@ -16,7 +16,7 @@ constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above 
 constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
-static const float& shadow_fade = ps_r__grass_shadow_fade; // TEMP; fraction of the half size of the cascade over which the density of the sun shadows goes to 0
+constexpr float shadow_fade = 0.5f; // fraction of the half size of the cascade over which the density of the sun shadows goes to 0
 constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many frames
 constexpr float far_check = 200.f; // m: blocks farther than this: their clusters every 4th frame, out of sight every 16th
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
@@ -569,7 +569,7 @@ void DetailGPU::SunCascades(const sun::cascade* cascades)
 
     const u32 last = ps_ssfx_grass_shadows.x < 0.f ? R__NUM_SUN_CASCADES - 1 : std::min(u32(ps_ssfx_grass_shadows.x), R__NUM_SUN_CASCADES - 1);
     const Fmatrix& M = cascades[last].cull_xform;
-    const float k = 1.f / shadow_fade;
+    constexpr float k = 1.f / shadow_fade;
     m_shadow_box[0].set(M._11 * k, M._21 * k, M._31 * k, M._41 * k);
     m_shadow_box[1].set(M._12 * k, M._22 * k, M._32 * k, M._42 * k);
     m_shadow_per_m = k / (cascades[0].size * 0.5f);
