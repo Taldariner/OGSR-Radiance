@@ -566,6 +566,16 @@ void DetailGPU::SunCascades(const sun::cascade* cascades)
     constexpr float k = 1.f / shadow_fade;
     m_shadow_box[0].set(M._11 * k, M._21 * k, M._31 * k, M._41 * k);
     m_shadow_box[1].set(M._12 * k, M._22 * k, M._32 * k, M._42 * k);
+    // TEMP: where the first cascade lies, on the ground at the camera height: ahead, to the right
+    const Fmatrix& C = cascades[0].cull_xform;
+    const Fvector& e = Device.vCameraPosition;
+    const float bx = -(C._21 * e.y + C._41), by = -(C._22 * e.y + C._42), det = C._11 * C._32 - C._31 * C._12;
+    const float px = (bx * C._32 - C._31 * by) / det - e.x, pz = (C._11 * by - bx * C._12) / det - e.z;
+    Fvector f{Device.vCameraDirection.x, 0.f, Device.vCameraDirection.z};
+    f.normalize_safe();
+    TracyPlot("grass sun c0 ahead", px * f.x + pz * f.z);
+    TracyPlot("grass sun c0 right", px * f.z - pz * f.x);
+
 }
 
 // The box nearest to the cascade centre (the Chebyshev distance in its x, y), as grass_gpu_cull.cs: > 0 in the cascade, at most 1
