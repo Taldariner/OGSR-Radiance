@@ -335,7 +335,6 @@ float ps_current_detail_scale = 1.f;
 
 int ps_r__grass_gpu = 0;
 float ps_r__grass_gpu_fill = 0.f;
-float ps_r__grass_shadow_near = 0.f; // TEMP: the near distance of the grass shadows, 0: the view's
 
 float ps_r2_gloss_factor = 4.0f;
 
@@ -771,7 +770,6 @@ void xrRender_initconsole()
     CMD4(CCC_Integer, "r__grass_gpu", &ps_r__grass_gpu, 0, 1);
     // the sparse slots of level.details filled: density d (1 + 4 fill) up to 1, 0 = as the level made them (regenerates the grass)
     CMD4(CCC_Float, "r__grass_gpu_fill", &ps_r__grass_gpu_fill, 0.f, 1.f);
-    CMD4(CCC_Float, "r__grass_shadow_near", &ps_r__grass_shadow_near, 0.f, 1000.f); // TEMP
 
 
     CMD4(CCC_Integer, "r__tf_aniso", &ps_r__tf_Anisotropic, 1, 16);

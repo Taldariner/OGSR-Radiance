@@ -165,7 +165,6 @@ private:
     // the units of the edge distance (ShadowFade); false: no grass in them
     Fvector4 m_shadow_box[2]{};
     float m_shadow_per_m{};
-    float m_shadow_near{}; // TEMP: r__grass_shadow_near
     bool m_shadows{};
 
     // The density (Threshold): r__detail_density to the near distance, beyond it (near / d)^2: the same blades per pixel at every
