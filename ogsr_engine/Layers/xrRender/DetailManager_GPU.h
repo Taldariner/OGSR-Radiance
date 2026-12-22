@@ -237,6 +237,7 @@ private:
     ID3D11Buffer* m_card_ib{};
     ref_declaration m_decl; // decl_gpu
     float m_card_d2[max_types]{}; // squared distance (Calc)
+    u64 m_upright{}; // the models a card stands for (CreateCards), a bit each
 
     void FillHoles();
     bool CreateCards();

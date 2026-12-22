@@ -278,6 +278,14 @@ bool DetailGPU::CreateCards()
         const bool flip = v_top - v0 > v1 - v_top;
         const float vt = flip ? v1 : v0, vb = flip ? v0 : v1;
         const float w = 0.5f * std::max(bb.max.x - bb.min.x, bb.max.z - bb.min.z);
+        // A card is upright: it stands for a model with a face closer to vertical than to horizontal, not for the flat ground cover
+        for (u32 i = 0; i < object.number_indices; i += 3)
+        {
+            Fvector n;
+            n.mknormal_non_normalized(object.vertices[object.indices[i]].P, object.vertices[object.indices[i + 1]].P, object.vertices[object.indices[i + 2]].P);
+            if (_sqr(n.y) < _sqr(n.x) + _sqr(n.z))
+                m_upright |= u64(1) << t;
+        }
         Vertex* q = vertices + t * 4;
         q[0] = {-w, bb.max.y, 0.f, u0, vt};
         q[1] = {w, bb.max.y, 0.f, u1, vt};
@@ -838,13 +846,13 @@ void DetailGPU::Calc()
     m_radius = R;
     m_fade_inv = 1.f / (radius_fade * R);
 
-    // The card distance of a model: its typical blade card_pixels tall on the screen; a model of one quad has no cards
+    // The card distance of a model: its typical blade card_pixels tall on the screen; the flat ones (CreateCards) have no cards
     const float pixels_per_m = Device.mProjectSaved._22 * 0.5f * float(Device.dwHeight) / card_pixels;
     for (u32 t = 0; t < m_dm.objects.size(); ++t)
     {
         const CDetail& object = m_dm.objects[t];
         const float scale = (object.m_fMinScale * 0.5f + object.m_fMaxScale * 0.9f) * 0.5f * ps_current_detail_scale;
-        m_card_d2[t] = object.number_indices > 6 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
+        m_card_d2[t] = (m_upright >> t) & 1 ? _sqr((object.bv_bb.max.y - object.bv_bb.min.y) * scale * pixels_per_m) : flt_max;
     }
 
     FitPool(R);
