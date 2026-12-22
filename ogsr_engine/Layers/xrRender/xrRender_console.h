@@ -171,14 +171,14 @@ extern ECORE_API Fvector4 ps_ssfx_bloom_1;
 extern ECORE_API Fvector4 ps_ssfx_bloom_2;
 
 extern BOOL ps_ssfx_pom_refine, ps_ssfx_terrain_pom_refine;
-
-extern int ps_r__detail_radius;
-extern int ps_r__grass_gpu;
-extern float ps_r__grass_gpu_fill;
 extern ECORE_API Fvector4 ps_ssfx_pom, ps_ssfx_terrain_pom, ps_ssfx_terrain_offset;
 extern Fvector4 ps_ssfx_ssr_1, ps_ssfx_ssr_2;
 
 extern ECORE_API float ps_r__opt_dist;
+
+extern int ps_r__detail_radius;
+extern int ps_r__grass_gpu;
+extern float ps_r__grass_gpu_fill;
 
 extern ECORE_API int opt_static_geom;
 extern ECORE_API int opt_shadow_geom;

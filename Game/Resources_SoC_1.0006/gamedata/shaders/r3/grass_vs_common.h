@@ -56,8 +56,6 @@ v2p_grass grass_vs(const float3x4 m_xform, const float4 vpos, const float4 misc,
             float3 wind_result_old = ssfx_wind_grass(P.xyz, H, wset_old, true);
             w_pos_previous = float4(P.xyz + wind_result_old.xyz, 1);
         }
-        else
-            w_pos_previous = pos;
 #endif
 
     // INTERACTIVE GRASS - SSS Update 15.4
