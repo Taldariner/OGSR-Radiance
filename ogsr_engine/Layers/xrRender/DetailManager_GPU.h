@@ -184,6 +184,8 @@ private:
     // The generation settings of the blades in the pool: all the grass is generated again when they change
     float m_gen_fill{};
     float m_gen_slope{};
+    float m_gen_scale{};
+    float m_foot[max_types]{}; // per detail model the radius of its foot: its bottom quarter, scale 1 (grass_gpu_gen.cs)
     float m_still[4]{}; // the detail models kept out of the fill (DO_NO_WAVING: leaves, litter, stones), 16 bits per value
 
     xr_vector<Visible> m_visible, m_sorted; // m_sorted: the counting sort of m_visible

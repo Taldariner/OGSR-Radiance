@@ -1,6 +1,7 @@
 // GPU grass (grass_gpu.h): generates ranks [gg_gen_job.y, + GG_PAGE x pages) of one cluster into its pool pages, one group per page.
 // The same rules as CDetailManager::cache_Decompress: the detail models of the slot with their palette (density at the slot corners),
-// the ground from a ray down from the top of the slot (the non-passable triangles of the slot, given by the CPU), the slope limit.
+// the ground from a ray down from the top of the slot (the triangles of the ground of the slot, given by the CPU), the slope limit. Then
+// lower where the ground under the foot of the model falls below the slope at the root (the edge of a road): the model reaches it.
 // Every value comes from a hash of the cluster and the rank, so the same level always grows the same grass.
 
 #include "grass_gpu.h"
@@ -11,6 +12,7 @@ cbuffer grass_gpu_gen
     float4 gg_gen_job; // first slot record of the job, first rank, slope limit (ssfx_terrain_grass_slope), fill gain (gg_fill)
     float4 gg_still; // the detail models out of the fill (gg_fill)
     float4 gg_gen_pages[64]; // the pool pages of the job (DetailGPU::cluster_pages), 4 per entry
+    float4 gg_foot[64]; // per detail model the radius of its foot (DetailGPU::m_foot) at random scale 0, 1
 }
 
 struct gg_slot_in
@@ -93,45 +95,59 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         const float y_lo = float(s.raw.x & 0xFFF) * 0.2 - 200.0;
         const float y_hi = y_lo + float((s.raw.x >> 12) & 0xFF) * 0.1;
         const float3 C = float3(gg_gen_origin.x + local.x, y_hi + 0.0001, gg_gen_origin.y + local.y);
-        const float3 D = float3(0, -1, 0);
+        const uint scale = (uint)(gg_rand(seed) * 255.99);
+        const float R = lerp(gg_foot[type].x, gg_foot[type].y, float(scale) * (1.0 / 255.0));
+        const float2 foot[5] = {float2(0, 0), float2(R, 0), float2(-R, 0), float2(0, R), float2(0, -R)};
 
-        // The highest hit of the up-facing triangles (CDB::TestRayTri with culling)
-        float y = y_lo - 5.0;
+        // The highest hit of the up-facing triangles (CDB::TestRayTri with culling) under the root and the 4 points of the foot (the same
+        // ray direction: pvec and det once per triangle)
+        float y[5] = {y_lo - 5.0, y_lo - 5.0, y_lo - 5.0, y_lo - 5.0, y_lo - 5.0};
         float3 n = float3(0, 0, 0);
         for (uint t = 0; t < s.tri_count; ++t)
         {
             const gg_tri T = gg_tris[s.tri_first + t];
             const float3 e1 = T.v1 - T.v0;
             const float3 e2 = T.v2 - T.v0;
-            const float3 pvec = cross(D, e2);
+            const float3 pvec = float3(-e2.z, 0, e2.x); // cross(down, e2)
             const float det = dot(e1, pvec);
             if (det < 0.00001)
                 continue;
-            const float3 tvec = C - T.v0;
-            const float u = dot(tvec, pvec);
-            if (u < 0.0 || u > det)
-                continue;
-            const float3 qvec = cross(tvec, e1);
-            const float v = dot(D, qvec);
-            if (v < 0.0 || u + v > det)
-                continue;
-            const float range = dot(e2, qvec) / det;
-            if (range >= 0.0 && C.y - range > y)
+            [unroll]
+            for (uint k = 0; k < 5; ++k)
             {
-                y = C.y - range;
-                n = normalize(cross(e1, e2));
+                const float3 tvec = C + float3(foot[k].x, 0, foot[k].y) - T.v0;
+                const float u = dot(tvec, pvec);
+                if (u < 0.0 || u > det)
+                    continue;
+                const float3 qvec = cross(tvec, e1);
+                const float v = -qvec.y; // dot(down, qvec)
+                if (v < 0.0 || u + v > det)
+                    continue;
+                const float range = dot(e2, qvec) / det;
+                if (range >= 0.0 && C.y - range > y[k])
+                {
+                    y[k] = C.y - range;
+                    if (k == 0)
+                        n = normalize(cross(e1, e2));
+                }
             }
         }
 
         // Slope limit, below the slot: no blade
         const float slope = gg_rand(seed);
-        if (y >= y_lo - 0.0001 && n.y >= 1.0 - lerp(0.8, 1.0, slope) * gg_gen_job.z)
+        if (y[0] >= y_lo - 0.0001 && n.y >= 1.0 - lerp(0.8, 1.0, slope) * gg_gen_job.z)
         {
+            // The ground of the foot below the slope at the root (no hit: out of the slot, not known), at most R
+            float sink = 0;
+            [unroll]
+            for (uint k = 1; k < 5; ++k)
+                if (y[k] > y_lo - 5.0)
+                    sink = max(sink, y[0] - dot(n.xz, foot[k]) / n.y - y[k]);
+
             const uint hemi = (uint)round(clamp(float((s.raw.y >> 16) & 15) / 15.0, 0.05, 1.0) * 255.0);
-            const uint scale = (uint)(gg_rand(seed) * 255.99);
             const uint yaw = (uint)(gg_rand(seed) * 1023.99);
 
-            blade.pos = float3(C.x, y, C.z);
+            blade.pos = float3(C.x, y[0] - min(sink, R), C.z);
             blade.a = type | (hemi << 6) | (scale << 14) | (yaw << 22);
             blade.b = gg_pack_normal(n);
         }
