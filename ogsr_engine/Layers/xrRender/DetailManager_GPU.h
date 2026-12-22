@@ -161,9 +161,11 @@ private:
     Fvector4 m_planes[6]{};
     u32 m_planes_n{};
     Fvector m_eye{};
-    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; the camera distance in
-    // the units of the edge distance (ShadowFade); false: no grass in them
+    // The sun shadows (SunCascades): x, y of the last cascade with grass over the fade width, dot(.xyz, p) + .w; their near distance (the
+    // view's curve from it: half the first cascade, where the shadows are sharpest; at most the view's); the camera distance in the units of
+    // the edge distance (ShadowFade); false: no grass in them
     Fvector4 m_shadow_box[2]{};
+    float m_shadow_near{};
     float m_shadow_per_m{};
     bool m_shadows{};
 

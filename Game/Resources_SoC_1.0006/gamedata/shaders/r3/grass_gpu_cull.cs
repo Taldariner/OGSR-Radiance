@@ -21,7 +21,7 @@ cbuffer grass_gpu_cull
     float4x4 gg_vp; // the view-projection of the frame
     float4 gg_occ; // tiles in x, in y, -, -
     float4 gg_occ_depth; // tiles per unit of x / z, of y / z; the depth at z: .z + .w / z
-    float4 gg_shadow; // 1 / the fade width of the sun shadows, the camera distance in the units of the edge distance (DetailGPU::ShadowFade), -, -
+    float4 gg_shadow; // 1 / the fade width of the sun shadows, the camera distance in the units of the edge distance (DetailGPU::ShadowFade), gg_thin.y at their near distance, -
     float4 gg_shadow_box[2]; // x, y of the last cascade with grass over the fade width: dot(.xyz, p) + .w
     float4 gg_types[64]; // per detail model: bounding sphere centre height, radius, scale at random 0, at random 1 (with r__detail_scale)
     float4 gg_lists[GG_LIST_GROUPS * 64]; // base, capacity
@@ -78,7 +78,7 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
             const float4 P = float4(b.pos, 1);
             const float edge = max(abs(dot(gg_shadow_box[0], P)), abs(dot(gg_shadow_box[1], P)));
             if (edge < gg_shadow.x)
-                size_shadow = gg_size(gg_thin.y * k * saturate(gg_shadow.x - min(edge, d * gg_shadow.y)), r);
+                size_shadow = gg_size(gg_shadow.z * k * saturate(gg_shadow.x - min(edge, d * gg_shadow.y)), r);
         }
     }
     bool drawn = size_q > 0; // a blade shrunk to nothing is not drawn

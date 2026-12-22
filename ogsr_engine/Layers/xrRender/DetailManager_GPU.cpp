@@ -16,7 +16,9 @@ constexpr u32 vs_pool_slot = 6, vs_list_slot = 7; // deffer_grass_gpu.vs: above 
 constexpr u32 pool_pages_start = 8192; // 0.5 M blades, 10 MB; then sized by FitPool, up to DetailGPU::max_pool_pages
 constexpr float shrink_width = 0.3f; // fraction of the density threshold over which a blade shrinks to 0
 constexpr float radius_fade = 0.2f; // fraction of the radius over which the density goes to 0
-constexpr float shadow_fade = 0.5f; // fraction of the half size of the cascade over which the density of the sun shadows goes to 0
+// Fraction of the half size of the cascade over which the density of the sun shadows goes to 0: as the engine fades the last cascade
+// (accum_sun_cascade2.ps, smoothstep over a tenth of its map on each side)
+constexpr float shadow_fade = 0.2f;
 constexpr u32 fit_frames = 16; // FitPool: the radius gathered over this many frames
 constexpr float far_check = 200.f; // m: blocks out of sight farther than this are checked for missing ranks every 16th frame
 constexpr float gen_ahead = 16.f; // m: a cluster gets the ranks it needs this much closer, fewer appends when the camera runs
@@ -564,7 +566,8 @@ void DetailGPU::SunCascades(const sun::cascade* cascades)
     constexpr float k = 1.f / shadow_fade;
     m_shadow_box[0].set(M._11 * k, M._21 * k, M._31 * k, M._41 * k);
     m_shadow_box[1].set(M._12 * k, M._22 * k, M._32 * k, M._42 * k);
-    m_shadow_per_m = k / (cascades[0].size * 0.5f);
+    m_shadow_near = cascades[0].size * 0.5f;
+    m_shadow_per_m = k / m_shadow_near;
 }
 
 // The box nearest to the cascade centre (the Chebyshev distance in its x, y), as grass_gpu_cull.cs: > 0 in the cascade, at most 1. The
@@ -834,6 +837,7 @@ void DetailGPU::Calc()
     m_near = m_near > 0.f ? m_near + (m_near_target - m_near) * 0.1f : m_near_target;
     if (std::abs(m_near_target - m_near) < 0.005f * m_near_target)
         m_near = m_near_target;
+    m_shadow_near = std::min(m_shadow_near, m_near); // SunCascades sets it every frame
     TracyPlot("grass near", m_near);
 
     {
@@ -979,7 +983,7 @@ void DetailGPU::Calc()
 
         // The shadows fade towards the cascade edges: their pages only
         const Resident& r = m_residents[C.resident];
-        const u32 shadow_pages = v.lists & page_shadow ? std::min(r.pages_n, pages_of(Threshold(v.d, m_near) * v.shadow)) : 0;
+        const u32 shadow_pages = v.lists & page_shadow ? std::min(r.pages_n, pages_of(Threshold(v.d, m_shadow_near) * v.shadow)) : 0;
         const u32 pages = v.lists & page_view ? std::min(r.pages_n, v.need) : shadow_pages, blades = pages * page_blades;
         for (u32 p = 0; p < pages; ++p)
         {
@@ -1172,7 +1176,7 @@ void DetailGPU::Cull(CBackend& cmd_list, ID3D11ShaderResourceView* depth, const 
     cmd_list.set_c("gg_vp", Device.mFullTransform);
     cmd_list.set_c("gg_occ", float(tiles_w), float(tiles_h), 0.f, 0.f);
     cmd_list.set_c("gg_occ_depth", P._11 * 0.5f * float(width) / tile_size, P._22 * 0.5f * float(height) / tile_size, P._33, P._43);
-    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_shadow_per_m, 0.f, 0.f);
+    cmd_list.set_c("gg_shadow", 1.f / shadow_fade, m_shadow_per_m, m_near_fraction * _sqr(m_shadow_near), 0.f);
     cmd_list.set_ConstantDirect(c_shadow_box, m_shadow_box, sizeof m_shadow_box);
     cmd_list.set_ConstantDirect(c_types, types, sizeof types);
     cmd_list.set_ConstantDirect(c_lists, lists, m_lists * sizeof(Fvector4));
@@ -1225,7 +1229,7 @@ void DetailGPU::Render(CBackend& cmd_list, const bool shadows, light* L)
 
         cmd_list.set_c("gg_draw", float(m_type_base[list]), float(m_type_count[list]), object.m_fMinScale * 0.5f * ps_current_detail_scale,
                        object.m_fMaxScale * 0.9f * ps_current_detail_scale);
-        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(m_near, 1.f), 0.f, 0.f);
+        cmd_list.set_c("gg_draw_misc", float((object.m_Flags.is(DO_NO_WAVING) ? 1 : 0) | (cards ? 2 : 0)), 1.f / std::max(sun ? m_shadow_near : m_near, 1.f), 0.f, 0.f);
         cmd_list.set_Geometry(cards ? m_card_geom : object.GeomGPU);
         cmd_list.RenderIndirect(m_args, list * args_stride);
     }
