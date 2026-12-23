@@ -120,7 +120,9 @@ void main(uint tid : SV_GroupThreadID, uint3 group : SV_GroupID)
         if (view && z > 0)
         {
             const float2 t = (clip.xy / clip.w * float2(0.5, -0.5) + 0.5) * gg_occ.xy;
-            const float2 e = radius * gg_occ_depth.xy / z;
+            // The reach of the sphere on the screen: r sqrt(1 + (x / z)^2) towards the sides, not r (wide screens, a large FOV)
+            const float2 side = t - 0.5 * gg_occ.xy;
+            const float2 e = radius * sqrt(gg_occ_depth.xy * gg_occ_depth.xy + side * side) / z;
             const int2 lo = max(int2(t - e), 0), hi = min(int2(t + e), int2(gg_occ.zw));
             if (all(hi - lo < 4))
             {

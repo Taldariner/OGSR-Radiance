@@ -1,6 +1,6 @@
 // GPU grass (grass_gpu.h): the farthest depth of every GG_TILE x GG_TILE pixels of the scene so far (the terrain, the static and the
 // dynamic geometry of DEFER_PART0), for grass_gpu_cull.cs: a blade behind all of it is not drawn. One group per tile, a thread per 2 x 2
-// pixels; the pixels past the edge of the depth read 0, the nearest, so they never hide anything.
+// pixels; the pixels past the edge of the depth read 0: nothing to the maximum.
 
 #include "grass_gpu.h"
 

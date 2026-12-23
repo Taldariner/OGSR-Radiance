@@ -44,7 +44,7 @@ public:
     static constexpr u32 args_stride = 5 * sizeof(u32);
     static constexpr u32 tile_size = 16; // grass_gpu.h GG_TILE
     static constexpr u32 depth_element = 4; // details_gpu.s l_special: the shadow maps
-    // A blade of a model of more than one quad, smaller than this on the screen (its typical height in pixels), is drawn as a card: one quad
+    // A blade of an upright model (CreateCards) smaller than this on the screen (its typical height in pixels) is drawn as a card: one quad
     // facing the camera (deffer_grass_gpu.vs)
     static constexpr float card_pixels = 24.f;
 
