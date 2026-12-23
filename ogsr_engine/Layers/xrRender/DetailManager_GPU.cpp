@@ -893,7 +893,7 @@ void DetailGPU::Calc()
 
     const float R = float(ps_r__detail_radius);
     // The positions of CDetailManager::cache_Decompress: (size + 1)^2 per slot, its edges shared with the neighbours
-    const float near_fraction = std::min(1.f, _sqr(float(iCeil(DETAIL_SLOT_SIZE / ps_current_detail_density) + 1)) * _sqr(cluster_side) / float(cluster_ranks));
+    m_near_fraction = std::min(1.f, _sqr(float(iCeil(DETAIL_SLOT_SIZE / ps_current_detail_density) + 1)) * _sqr(cluster_side) / float(cluster_ranks));
     m_radius = R;
     m_fade_inv = 1.f / (radius_fade * R);
 
@@ -911,14 +911,6 @@ void DetailGPU::Calc()
     for (int i = 0; i < view.p_count; ++i)
         view.planes[i].d -= reach;
 
-    // Another density: the whole fit at once, the near distance of the old one can ask for more than the pool holds
-    if (m_near_fraction != near_fraction)
-    {
-        m_near_fraction = near_fraction;
-        m_near = 0.f;
-        for (m_fit_phase = 0; m_fit_phase < fit_frames - 1;)
-            FitPool(R);
-    }
     FitPool(R);
     // Eased: the threshold moves slowly, the blades shrink and grow instead of popping; the first fit at once
     m_near = m_near > 0.f ? m_near + (m_near_target - m_near) * 0.1f : m_near_target;
